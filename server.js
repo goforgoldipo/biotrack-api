@@ -170,6 +170,8 @@ function dedupHistory(rawSnaps, days, keepDateKey = false) {
 // ── CORS
 const ALLOWED = [
   process.env.ALLOWED_ORIGIN,
+  "https://bodydata.ai",
+  "https://www.bodydata.ai",
   "https://biotrack-dashboard.vercel.app",
   "https://biotrack.app",
   "http://localhost:5173",
@@ -185,7 +187,7 @@ app.use(cors({
     cb(new Error(`CORS: origin ${origin} not allowed`));
   },
   methods: ["GET", "POST", "PUT", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "x-api-secret", "Authorization"],
+  allowedHeaders: ["Content-Type", "x-api-secret", "Authorization", "x-platform"],
 }));
 app.use(express.json({ limit: "25mb" }));   // CSV exports are sent as JSON text
 app.use(require("./events").middleware);   // usage tracking (no health values) → activity table (+ PostHog if keyed)
