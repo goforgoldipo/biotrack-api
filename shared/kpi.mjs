@@ -541,7 +541,7 @@ export function buildKpiBoard(allData, r, sections = []) {
       if (row.type === "time" || KPI_TEXT_KEYS.has(row.k)) {
         const curPts = days.map(s => [s, idx.get(s)?.[row.k]]).filter(p => p[1] != null && p[1] !== "");
         const last = curPts[curPts.length - 1];
-        const c = {...base, text: true, mode: "last", fmt: last ? String(last[1]) : "—", curPts,
+        const c = {...base, text: true, mode: "last", hasData: !!last, fmt: last ? String(last[1]) : "—", curPts,
           sub: last ? "latest · " + shortDay(last[0]) : "no entries in this range"};
         byId[c.id] = c; return c;
       }
@@ -560,7 +560,7 @@ export function buildKpiBoard(allData, r, sections = []) {
         : mode === "sum" ? `${btFmt(value / days.length, unit)} per day`
         : mode === "avg" ? `daily average · ${logged} day${logged === 1 ? "" : "s"} logged`
         : `latest · ${shortDay(curPts[logged - 1][0])}`;
-      const c = {...base, apps, mode, value, prev, delta, pts, fmt: btFmt(value, unit), prevFmt: btFmt(prev, unit), sub,
+      const c = {...base, apps, mode, value, prev, delta, pts, hasData: value != null, fmt: btFmt(value, unit), prevFmt: btFmt(prev, unit), sub,
         labels: buckets.map(b => b.label), vals, curPts, partial: daily && r.b === T};
       byId[c.id] = c; return c;
     });

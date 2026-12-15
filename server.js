@@ -373,7 +373,7 @@ const aiDays = async () => { const b = await sections.noAiKeys(); const days = a
 const Review = require("./review")(app, { auth, dbGetMeta, dbSetMeta, loadDays: aiDays, catalog: metricCatalog, systemPrompt: (d, c) => askSystemPrompt(d, c),
   queryMetrics: (d, i) => queryMetrics(d, i), dataTool: ASK_TOOLS[0], Usage, model: ASK_MODEL, allUsers: () => T.allUsers(),
   getKey: async () => (await getCoachingSettings()).anthropicKey,
-  extraPrompt: async () => (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")),
+  extraPrompt: async () => (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")),
   notify: async (title, body) => { const m = await dbGetMeta(); const topic = m.coaching_ntfy_topic || (currentUser() === OWNER ? process.env.NTFY_TOPIC : null); await sendPushNotification(title, body, topic); } });
 
 // Onboarding questionnaire answers + goal, per user
@@ -390,7 +390,9 @@ T.setAdmission(Ops.admit);
 require("./feedback")(app, { auth, pool, userId: profileApi.userId,
   notify: async (title, body) => { const c = await runAs(OWNER, () => getCoachingSettings()); await sendPushNotification(title, body.slice(0, 400), c.ntfyTopic); } });
 // Ready-made screens for the native iPhone app (same engine as the web dashboard)
-require("./app-api")(app, { auth, pool, dbGetMeta, dbGetHistory, dedupHistory, profileApi });
+const AppApi = require("./app-api")(app, { auth, pool, dbGetMeta, dbGetHistory, dedupHistory, profileApi });
+// Daily notes (typed or dictated): tags, per-note effects, patterns over time
+const Notes = require("./notes")(app, { auth, pool, Usage, dayIdx: AppApi.dayIdx, noAiKeys: () => sections.noAiKeys(), getKey: async () => (await getCoachingSettings()).anthropicKey });
 
 // POST /ask  { messages: [{role:"user"|"assistant", content:string}, ...] }  → text/event-stream
 app.post("/ask", auth, async (req, res) => {
@@ -426,7 +428,7 @@ app.post("/ask", auth, async (req, res) => {
     const client = Usage.client(anthropicKey, "ask");
     const days = await aiDays();   // without data the user hasn't allowed AI to read (e.g. WHOOP)
     const cat = metricCatalog(days);
-    const system = [{ type: "text", text: askSystemPrompt(days, cat), cache_control: { type: "ephemeral" } }, { type: "text", text: (await sections.promptBlock()) + (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) }];
+    const system = [{ type: "text", text: askSystemPrompt(days, cat), cache_control: { type: "ephemeral" } }, { type: "text", text: (await sections.promptBlock()) + (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")) }];
     const tools = [...ASK_TOOLS, ...sections.tools, ...Builder.tools];
 
     for (let turn = 0; turn < 12 && !closed; turn++) {
@@ -626,7 +628,7 @@ app.get("/sources", auth, async (req, res) => {
 });
 
 // GET /export — everything this user owns (their data export / backup). Streams JSON so large tables don't buffer.
-const EXPORT_TABLES = [["snapshots", "user_id"], ["meta", "user_id"], ["user_profiles", "user_id"], ["feedback", "user_id"]];
+const EXPORT_TABLES = [["snapshots", "user_id"], ["meta", "user_id"], ["user_profiles", "user_id"], ["feedback", "user_id"], ["notes", "user_id"]];
 app.get("/export", auth, async (req, res) => {
   try {
     const uid = currentUser();

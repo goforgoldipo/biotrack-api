@@ -38,6 +38,10 @@ const ROUTES = {
   "POST /profile": "profile_saved",
   "POST /consent": "consent_accepted",
   "POST /feedback": "feedback_sent",
+  "GET /notes": "notes_viewed",
+  "POST /notes": "note_saved",
+  "POST /notes/:id": "note_edited",
+  "POST /notes/:id/delete": "note_deleted",
   "GET /export": "data_exported",
   "POST /account/delete": "account_deleted",
   "POST /connect/:p/start": "connector_started",
@@ -55,7 +59,7 @@ const ROUTES = {
   "POST /keys": "api_key_created",
 };
 // Events that fire several times per real use: count once per window per user.
-const THROTTLE = { health_synced: 10 * 60e3, dashboard_viewed: 5 * 60e3, profile_viewed: 5 * 60e3, measurements_viewed: 5 * 60e3, weekly_review_viewed: 5 * 60e3, coaching_viewed: 5 * 60e3 };
+const THROTTLE = { health_synced: 10 * 60e3, dashboard_viewed: 5 * 60e3, profile_viewed: 5 * 60e3, measurements_viewed: 5 * 60e3, notes_viewed: 5 * 60e3, weekly_review_viewed: 5 * 60e3, coaching_viewed: 5 * 60e3 };
 // Things that happen without the person using the app (background sync, account events):
 // counted as features, but they don't start a session or make a day "active".
 const PASSIVE = ["health_synced", "connector_synced", "signed_up", "account_deleted"];

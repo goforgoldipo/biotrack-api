@@ -112,4 +112,5 @@ module.exports = function registerAppApi(app, { auth, pool, dbGetMeta, dbGetHist
       res.json({ ...out, profile: prof || null, optIn: !!prefs.benchmarkOptIn, crowdMin: B.CROWD_MIN, membersReady: false });
     } catch (e) { console.error("/app/benchmarks", e); res.status(500).json({ error: e.message }); }
   });
+  return { dayIdx: async () => (await rows()).idx };
 };
