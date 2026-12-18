@@ -376,6 +376,12 @@ const Review = require("./review")(app, { auth, dbGetMeta, dbSetMeta, loadDays: 
   extraPrompt: async () => (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")),
   notify: async (title, body) => { const m = await dbGetMeta(); const topic = m.coaching_ntfy_topic || (currentUser() === OWNER ? process.env.NTFY_TOPIC : null); await sendPushNotification(title, body, topic); } });
 
+// Daily coaching brief (7:00 local): yesterday + this morning vs the last 7 days → push + email
+const Coach = require("./coach")(app, { auth, pool, dbGetMeta, dbSetMeta, loadDays: aiDays, catalog: metricCatalog, Usage, model: ASK_MODEL, allUsers: () => T.allUsers(),
+  settings: () => getCoachingSettings(), getKey: async () => (await getCoachingSettings()).anthropicKey,
+  extraPrompt: async () => (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")),
+  push: (title, body, topic) => sendPushNotification(title, body, topic, { tags: ["bulb"] }), email: (...a) => sendCoachingEmail(...a) });
+
 // Onboarding questionnaire answers + goal, per user
 const profileApi = require("./profile")(app, { auth, pool, dbGetMeta, loadDays, dedupHistory });
 // Terms/privacy consent (recorded per version) + permanent account deletion
@@ -913,27 +919,12 @@ const cron       = require("node-cron");
 const nodemailer = require("nodemailer");
 const { Resend } = require("resend");
 
-async function callClaude(prompt, systemPrompt, key) {
-  if (!key) throw new Error("Anthropic API key not configured");
-  const msg = await Usage.client(key, "coaching").messages.create({
-    model: ASK_MODEL, max_tokens: 8000, output_config: { effort: "low" },
-    system: systemPrompt, messages: [{ role: "user", content: prompt }],
-  });
-  return msg.content.filter(b => b.type === "text").map(b => b.text).join("\n").trim();
-}
-
-async function sendPushNotification(title, body, topic) {
+async function sendPushNotification(title, body, topic, { click = "https://bodydata.ai/dashboard", tags = ["muscle"] } = {}) {
   if (!topic) return;
-  await fetch(`https://ntfy.sh/${topic}`, {
-    method: "POST",
-    headers: {
-      "Title": title,
-      "Priority": "default",
-      "Tags": "muscle,chart_with_upwards_trend",
-      "Content-Type": "text/plain",
-    },
-    body,
-  }).catch(e => console.warn("Push notification failed:", e.message));
+  const r = await fetch("https://ntfy.sh/", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topic, title: String(title || "BodyData").slice(0, 120), message: String(body || "").slice(0, 3000), tags, click }) })
+    .catch(e => ({ ok: false, status: e.message }));
+  if (!r.ok) console.warn("Push notification failed:", r.status);
 }
 
 async function sendCoachingEmail(subject, htmlContent, textContent, cfg) {
@@ -974,142 +965,6 @@ async function sendCoachingEmail(subject, htmlContent, textContent, cfg) {
   console.log("  ℹ Email skipped — no Gmail app password or Resend key configured");
 }
 
-function buildDataContext(snapshots) {
-  const today = snapshots[0] || {};
-  const fmt = (v, unit="") => v != null ? `${typeof v === "number" ? v.toFixed(1) : v}${unit}` : "—";
-  const avg = (key, days = snapshots.length) => {
-    const vals = snapshots.slice(0, days).map(s => s[key]).filter(v => typeof v === "number");
-    return vals.length ? (vals.reduce((a,b) => a+b,0) / vals.length).toFixed(1) : "—";
-  };
-
-  // BF trend: first vs last available reading
-  const bfReadings = snapshots.filter(s => s.bodyFat != null);
-  const bfChange = bfReadings.length >= 2
-    ? (bfReadings[0].bodyFat - bfReadings[bfReadings.length - 1].bodyFat).toFixed(2)
-    : null;
-  const bfCurrent = today.bodyFat;
-  const bfTarget = 10;
-  const weeksToGoal = bfCurrent != null && bfChange != null && parseFloat(bfChange) > 0
-    ? Math.ceil((bfCurrent - bfTarget) / (parseFloat(bfChange) / (bfReadings.length / 7))).toString()
-    : "unknown";
-
-  // Weekly averages for trend
-  const week1 = snapshots.slice(0, 7);
-  const week2 = snapshots.slice(7, 14);
-  const weekAvg = (arr, key) => {
-    const vals = arr.map(s => s[key]).filter(v => typeof v === "number");
-    return vals.length ? (vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(1) : "—";
-  };
-
-  // Field aliases — handle both old and new field names
-  const activeCal  = today.activeCalories ?? today.calsBurned ?? null;
-  const totalBurn  = today.totalCaloriesBurned ?? (activeCal != null && today.basalCalories != null ? activeCal + today.basalCalories : activeCal);
-  const sleepHours = today.sleepDuration ?? today.sleepDur ?? null;
-
-  // Calorie deficit estimate (total burn - consumed)
-  const netCal = (totalBurn != null && today.calories != null)
-    ? (totalBurn - today.calories).toFixed(0)
-    : null;
-
-  // avg helper that checks both field name variants
-  const avgDual = (key1, key2, days = snapshots.length) => {
-    const vals = snapshots.slice(0, days).map(s => s[key1] ?? s[key2]).filter(v => typeof v === "number");
-    return vals.length ? (vals.reduce((a,b) => a+b,0) / vals.length).toFixed(1) : "—";
-  };
-
-  return `
-ATHLETE PROFILE: Brandon Bornancin
-PRIMARY GOAL: Reach 10% body fat (currently ${fmt(bfCurrent,"%")} BF — ${bfCurrent != null ? (bfCurrent - bfTarget).toFixed(1) : "?"} points to go)
-DIET: Vegan, whole food plant-based
-LAST SYNC: ${today.syncDate || "unknown"}
-ESTIMATED WEEKS TO 10% BF (at current pace): ${weeksToGoal}
-
-━━ TODAY'S METRICS ━━
-Weight:       ${fmt(today.weight," lbs")}    |  Body Fat:    ${fmt(today.bodyFat,"%")}
-Lean Mass:    ${fmt(today.leanMass," lbs")}  |  Fat Mass:    ${fmt(today.fatMass," lbs")}
-HRV:          ${fmt(today.hrv," ms")}        |  Resting HR:  ${fmt(today.restingHR," bpm")}
-Sleep:        ${fmt(sleepHours,"h")}         |  Deep Sleep:  ${fmt(today.deepSleep," min")}
-Steps:        ${fmt(today.steps)}            |  Total Burn:  ${fmt(totalBurn," kcal")}
-Calories In:  ${fmt(today.calories," kcal")} |  Protein:     ${fmt(today.protein,"g")}
-Carbs:        ${fmt(today.carbs,"g")}        |  Fat:         ${fmt(today.fat,"g")}
-Water:        ${fmt(today.water," oz")}      |  Net Cal:     ${netCal != null ? netCal + " kcal" : "—"}
-Workout Vol:  ${fmt(today.workoutVol," lbs")} | Duration:   ${fmt(today.workoutDur," min")}
-VO2 Max:      ${fmt(today.vo2max)}           |  SpO2:        ${fmt(today.spo2,"%")}
-
-━━ 7-DAY vs 30-DAY AVERAGES ━━
-                  7-Day Avg   |  30-Day Avg
-Weight:           ${avg("weight",7)} lbs    |  ${avg("weight")} lbs
-Body Fat:         ${avg("bodyFat",7)}%      |  ${avg("bodyFat")}%
-HRV:              ${avg("hrv",7)} ms        |  ${avg("hrv")} ms
-Sleep:            ${avgDual("sleepDuration","sleepDur",7)}h  |  ${avgDual("sleepDuration","sleepDur")}h
-Steps:            ${avg("steps",7)}         |  ${avg("steps")}
-Protein:          ${avg("protein",7)}g      |  ${avg("protein")}g
-Calories In:      ${avg("calories",7)} kcal |  ${avg("calories")} kcal
-Total Cal Burn:   ${avgDual("totalCaloriesBurned","activeCalories",7)} kcal | ${avgDual("totalCaloriesBurned","activeCalories")} kcal
-
-━━ WEEK-OVER-WEEK TREND ━━
-This week vs last week:
-  BF%:      ${weekAvg(week1,"bodyFat")}% → ${weekAvg(week2,"bodyFat")}% (prev)
-  Weight:   ${weekAvg(week1,"weight")} lbs → ${weekAvg(week2,"weight")} lbs (prev)
-  Protein:  ${weekAvg(week1,"protein")}g → ${weekAvg(week2,"protein")}g (prev)
-  Steps:    ${weekAvg(week1,"steps")} → ${weekAvg(week2,"steps")} (prev)
-  HRV:      ${weekAvg(week1,"hrv")} ms → ${weekAvg(week2,"hrv")} ms (prev)
-
-━━ LAST 14 DAYS (daily) ━━
-${snapshots.slice(0,14).map(s => {
-  const sl = s.sleepDuration ?? s.sleepDur;
-  return `  ${(s.syncDate||"").padEnd(12)} W:${fmt(s.weight,"lbs").padEnd(10)} BF:${fmt(s.bodyFat,"%").padEnd(7)} HRV:${fmt(s.hrv,"ms").padEnd(8)} Sleep:${sl != null ? sl.toFixed(1)+"h" : "—"} Steps:${fmt(s.steps).padEnd(7)} Pro:${fmt(s.protein,"g")} Cal:${fmt(s.calories,"kcal")}`;
-}).join("\n")}
-`.trim();
-}
-
-function buildEmailHtml(coachingText, today) {
-  const bf = today.bodyFat != null ? today.bodyFat.toFixed(1) : "—";
-  const w  = today.weight  != null ? today.weight.toFixed(1)  : "—";
-  const hrv = today.hrv    != null ? today.hrv.toFixed(0)     : "—";
-  const paragraphs = coachingText
-    .split(/\n\n+/)
-    .map(p => `<p style="margin:0 0 16px;line-height:1.7;color:#e8e8e8">${p.replace(/\n/g,"<br>").replace(/\*\*([^*]+)\*\*/g,"<strong style='color:#ffffff'>$1</strong>").replace(/^#{1,3}\s+(.+)$/gm, "<strong style='color:#ffffff'>$1</strong>")}</p>`)
-    .join("");
-
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark"><meta name="supported-color-schemes" content="dark"><style>:root{color-scheme:dark}body{color-scheme:dark}</style></head><body style="margin:0;padding:0;background:#000000;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color-scheme:dark">
-  <div style="max-width:640px;margin:0 auto;padding:32px 24px;background:#000000">
-    <div style="text-align:center;margin-bottom:32px">
-      <div style="font-size:24px;font-weight:900;color:#ffffff;letter-spacing:3px">⬡ BIOTRACK</div>
-      <div style="font-size:12px;color:#666666;letter-spacing:2px;margin-top:4px">DAILY COACHING BRIEF</div>
-    </div>
-    <div style="display:flex;gap:12px;margin-bottom:28px;justify-content:center">
-      ${[["⚖️","Weight",w+" lbs"],["🔥","Body Fat",bf+"%"],["🧬","HRV",hrv+" ms"]].map(([icon,label,val])=>`
-      <div style="flex:1;background:#111111;border:1px solid #333333;border-radius:10px;padding:16px;text-align:center;min-width:100px">
-        <div style="font-size:22px">${icon}</div>
-        <div style="font-size:18px;font-weight:700;color:#ffffff;margin:4px 0">${val}</div>
-        <div style="font-size:10px;color:#666666;letter-spacing:1px">${label.toUpperCase()}</div>
-      </div>`).join("")}
-    </div>
-    <div style="background:#111111;border:1px solid #222222;border-radius:12px;padding:24px;margin-bottom:24px">
-      ${paragraphs}
-    </div>
-    <div style="text-align:center;font-size:11px;color:#444444;padding-top:16px;border-top:1px solid #222222">
-      BodyData · Your personal health AI · <a href="https://biotrack-dashboard.vercel.app" style="color:#888888">View Dashboard</a>
-    </div>
-  </div>
-</body></html>`;
-}
-
-// Brandon's hard goals — used in every coaching prompt so Claude always knows the targets
-const BRANDON_GOALS = `
-HARD GOALS (non-negotiable targets):
-• Body Fat: reach 10% BF (currently ~15-16%) — primary goal
-• Steps: 10,000+ steps every day
-• Protein: 180g+ per day (vegan — must hit this to preserve lean mass)
-• Calories: deficit days ~2,200 kcal, maintenance ~2,600 kcal (adjust based on training)
-• Sleep: 7.5h+ per night minimum
-• Training: 5 sessions/week, progressive overload
-• HRV: maintain above 60ms — below = recovery day
-• Water: 100+ oz/day
-• Weight loss pace: 0.5-1 lb/week (preserve muscle, lose only fat)
-`.trim();
-
 async function getCoachingSettings() {
   const meta = await dbGetMeta();
   // The Anthropic key is BodyData's own (system-wide): env, else the owner's saved setting
@@ -1122,17 +977,13 @@ async function getCoachingSettings() {
     gmailPass:    meta.coaching_gmail_pass     || process.env.GMAIL_APP_PASSWORD  || null,
     ntfyTopic:    meta.coaching_ntfy_topic     || process.env.NTFY_TOPIC          || null,
     enabled:      meta.coaching_enabled !== "false",
-    // 3 daily crons (UTC): 5am ET = 9 UTC, 12pm ET = 16 UTC, 5pm ET = 21 UTC
-    cronMorning:  meta.coaching_cron_morning   || process.env.COACHING_CRON_AM   || "0 9 * * *",
-    cronMidday:   meta.coaching_cron_midday    || process.env.COACHING_CRON_MD   || "0 17 * * *",
-    cronEvening:  meta.coaching_cron_evening   || process.env.COACHING_CRON_PM   || "0 22 * * *",
   };
 }
 
 // POST /coaching/settings — save from dashboard UI (auth required)
 app.post("/coaching/settings", auth, async (req, res) => {
   try {
-    const { anthropicKey, email, resendKey, gmailUser, gmailPass, ntfyTopic, enabled, cronMorning, cronMidday, cronEvening } = req.body;
+    const { anthropicKey, email, resendKey, gmailUser, gmailPass, ntfyTopic, enabled } = req.body;
     const updates = {};
     if (anthropicKey  !== undefined) updates.coaching_anthropic_key = anthropicKey;
     if (email         !== undefined) updates.coaching_email         = email;
@@ -1141,9 +992,6 @@ app.post("/coaching/settings", auth, async (req, res) => {
     if (gmailPass     !== undefined) updates.coaching_gmail_pass    = gmailPass;
     if (ntfyTopic     !== undefined) updates.coaching_ntfy_topic    = ntfyTopic;
     if (enabled       !== undefined) updates.coaching_enabled       = String(enabled);
-    if (cronMorning   !== undefined) updates.coaching_cron_morning  = cronMorning;
-    if (cronMidday    !== undefined) updates.coaching_cron_midday   = cronMidday;
-    if (cronEvening   !== undefined) updates.coaching_cron_evening  = cronEvening;
     await dbSetMeta(updates);
     console.log("[coaching/settings] Updated:", Object.keys(updates).join(", "));
     res.json({ ok: true });
@@ -1163,133 +1011,8 @@ app.get("/coaching/settings", auth, async (req, res) => {
       gmailPassSet: !!s.gmailPass,
       ntfyTopic:    s.ntfyTopic  || null,
       enabled:      s.enabled,
-      cronMorning:  s.cronMorning,
-      cronMidday:   s.cronMidday,
-      cronEvening:  s.cronEvening,
     });
   } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-function buildSessionPrompt(session, dataCtx, today) {
-  const goals = BRANDON_GOALS;
-  const bf    = today && today.bodyFat != null ? today.bodyFat.toFixed(1) : "unknown";
-  const steps = today && today.steps   != null ? Math.round(today.steps)  : 0;
-  const stepsNeeded = Math.max(0, 10000 - steps);
-
-  if (session === "morning") return `${dataCtx}
-
-${goals}
-
-🌅 5AM MORNING BRIEF — set Brandon up to WIN today and move toward 10% BF:
-1. **Readiness Score** — HRV / sleep / resting HR → score Green (train hard), Yellow (moderate), or Red (recover only). Cite exact numbers and what they mean for today.
-2. **10% BF Roadmap Check** — he is currently at ${bf}% BF. At this week's pace (use the week-over-week trend), how many weeks to reach 10%? Is he ahead or behind the 0.5-1 lb/week fat loss target?
-3. **Today's Training Plan** — train or rest? If train: which muscle groups, how heavy, target volume. Optimal time window given HRV.
-4. **Nutrition Blueprint** — exact calorie target, exact protein target (in grams). What to eat for breakfast RIGHT NOW to front-load protein. Specific vegan foods/combos to hit 180g today.
-5. **#1 Lever to Pull Today** — the single highest-impact action in the next hour that directly accelerates getting to 10% BF.
-
-Under 500 words. Data-specific. No fluff.`;
-
-  if (session === "midday") return `${dataCtx}
-
-${goals}
-
-☀️ 12PM MIDDAY CHECK-IN — is Brandon on pace RIGHT NOW?
-1. **Steps Audit** — today's data shows ${steps} steps logged as of last sync. He needs 10,000. That means ${stepsNeeded} more steps today. Is he on pace? How many steps/hour does he need for the rest of the day?
-2. **Protein/Calorie Status** — based on today's logged intake vs his 30-day pattern, estimate where he is right now. What should he eat for lunch RIGHT NOW to stay on track? Specific vegan meal.
-3. **HRV & Energy Read** — how is his recovery/energy holding today based on morning HRV and sleep? Any adjustments to afternoon plans?
-4. **Afternoon Training Window** — should he train this afternoon? If yes: exact workout (exercise, sets, reps). If no: why not and what to do instead.
-5. **10% BF: Today's Make-or-Break** — what is the ONE thing he can do between now and 5pm that most directly moves the needle toward 10% BF?
-
-Be direct. Is today a fat-loss day or a fat-gain day based on current trajectory?`;
-
-  return `${dataCtx}
-
-${goals}
-
-🌙 5PM EVENING PERFORMANCE REVIEW — grade the day, lock in tomorrow:
-1. **Daily Scorecard** — grade each metric A/B/C/D/F with the actual number vs target:
-   - Steps: ${steps} vs 10,000
-   - Protein: vs 180g
-   - Calories: vs 2,200 (deficit) or 2,600 (maintenance)
-   - Sleep last night: vs 7.5h
-   - Training: completed or skipped
-   - Overall day grade for BF progress
-2. **Body Comp Impact** — based on today's calorie balance and activity, was today a fat-burning day or not? Estimate how much fat (oz or grams) was lost or gained today. How does this affect the weeks-to-10% timeline?
-3. **Tonight's Recovery Protocol** — exact bedtime to target, any evening meal (what + macros), wind-down actions to maximize HRV tomorrow.
-4. **Tomorrow Pre-loaded** — based on today's data gaps and wins, tomorrow's exact plan: train or rest, calorie target, protein target, step strategy, one priority.
-5. **Weekly Progress Verdict** — current BF is ${bf}%. Use the 7-day trend to project: is he on track for 10% within a reasonable timeframe? What single habit change would most accelerate the timeline?
-
-Brutally honest. No participation trophies. Name exactly what went wrong and how to fix it.`;
-}
-
-async function runDailyCoaching(session = "morning") {
-  const cfg = await getCoachingSettings();
-  if (!cfg.anthropicKey) { console.log("[coaching] Skipping — Anthropic API key not configured"); return; }
-  if (!cfg.enabled)       { console.log("[coaching] Skipping — coaching disabled"); return; }
-
-  console.log(`[coaching] Running ${session} brief...`);
-  try {
-    const raw = await dbGetHistory(30);
-    const snapshots = dedupHistory(raw, 30);
-    if (!snapshots.length) { console.log("[coaching] No data"); return; }
-
-    const today = snapshots[0];
-    const dataCtx = buildDataContext(snapshots);
-
-    // Always use the real current date for titles/subjects — never the stale syncDate from data
-    const nowDate = new Date().toLocaleDateString("en-US", { month: "long", day: "numeric" });
-
-    const systemPrompt = `You are Brandon Bornancin's personal elite performance coach specializing in body recomposition. Brandon is a vegan founder with one mission: get from ~15-16% body fat to 10% while preserving lean mass. You have 30 days of his biometric data. You are direct, specific, and data-driven — not a generic chatbot. Every response references exact numbers from his data. You speak in a tone that is intense, results-focused, and motivating. Under 600 words. Use **bold** for key numbers and action items. Use markdown tables where helpful for scorecards. Today's date is ${nowDate}.`;
-
-    const userPrompt = buildSessionPrompt(session, dataCtx, today);
-    const coaching = await callClaude(userPrompt, systemPrompt, cfg.anthropicKey);
-    console.log(`[coaching] Claude ${session} response received`);
-
-    // ntfy push — title + 200-char preview
-    if (cfg.ntfyTopic) {
-      const preview = coaching.split("\n").filter(l => l.trim()).slice(0, 3).join(" ").slice(0, 200);
-      const titles = {
-        morning: `🌅 5AM Brief — ${nowDate}`,
-        midday:  `☀️ 12PM Check-In — ${nowDate}`,
-        evening: `🌙 5PM Recap — ${nowDate}`,
-      };
-      await sendPushNotification(titles[session] || "BodyData Coach", preview, cfg.ntfyTopic);
-    }
-
-    // Email — full formatted version
-    const subjects = {
-      morning: `🌅 BodyData 5AM Brief — ${nowDate}`,
-      midday:  `☀️ BodyData 12PM Check-In — ${nowDate}`,
-      evening: `🌙 BodyData 5PM Recap — ${nowDate}`,
-    };
-    await sendCoachingEmail(subjects[session], buildEmailHtml(coaching, today), coaching, cfg);
-
-    // Persist in DB
-    await dbSetMeta({
-      [`last_coaching_brief_${session}`]: coaching,
-      [`last_coaching_date_${session}`]:  new Date().toISOString(),
-      last_coaching_brief: coaching,
-      last_coaching_date:  new Date().toISOString(),
-    });
-
-    console.log(`[coaching] ✓ ${session} brief complete`);
-  } catch(e) {
-    console.error("[coaching] Error:", e.message);
-  }
-}
-
-// POST /coaching/run — manually trigger (auth required). ?session=morning|evening
-app.post("/coaching/run", auth, async (req, res) => {
-  // The 3x-daily coaching prompts are written for the owner's own goals; other users get the weekly review
-  if (req.userId !== OWNER) return res.status(403).json({ error: "Daily coaching isn't available yet. Your weekly review is in Ask AI." });
-  try {
-    const session = req.query.session || req.body.session || "morning";
-    await runDailyCoaching(session);
-    const meta = await dbGetMeta();
-    res.json({ ok: true, session, brief: meta.last_coaching_brief, date: meta.last_coaching_date });
-  } catch(e) {
-    res.status(500).json({ error: e.message });
-  }
 });
 
 // GET /coaching/latest — get last brief(s) (auth required)
@@ -1403,29 +1126,7 @@ dbInit()
       console.log(`  SECRET_KEY: set (${SECRET.length} chars)`);
       console.log(`  CORS: ${ALLOWED.join(", ") || "all"}`);
 
-      // ── 3 daily coaching sessions — schedule read from DB so /coaching/settings changes take effect on redeploy
-      // Coaching emails/pushes are the owner's personal setup (per-user coaching comes with accounts)
-      runAs(OWNER, () => getCoachingSettings()).then(cfg => {
-        const cronAM = cfg.cronMorning;
-        const cronMD = cfg.cronMidday;
-        const cronPM = cfg.cronEvening;
-        cron.schedule(cronAM, () => {
-          console.log("[cron] morning brief");
-          runAs(OWNER, () => runDailyCoaching("morning"));
-        }, { timezone: "UTC" });
-        cron.schedule(cronMD, () => {
-          console.log("[cron] midday check-in");
-          runAs(OWNER, () => runDailyCoaching("midday"));
-        }, { timezone: "UTC" });
-        cron.schedule(cronPM, () => {
-          console.log("[cron] evening recap");
-          runAs(OWNER, () => runDailyCoaching("evening"));
-        }, { timezone: "UTC" });
-        console.log(`  🌅 Morning brief:    ${cronAM} UTC`);
-        console.log(`  ☀️  Midday check-in: ${cronMD} UTC`);
-        console.log(`  🌙 Evening recap:    ${cronPM} UTC`);
-        console.log();
-      });
+      console.log(`  Daily coaching brief: 7:00 ${process.env.USER_TZ || "America/New_York"}`);
     });
   })
   .catch(e => {
