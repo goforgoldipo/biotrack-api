@@ -29,6 +29,8 @@ test("APNs provider token is a valid ES256 JWT", () => {
 test("waits for this morning's data", () => {
   const { morningIn } = require("./coach");
   expect(morningIn([{ _dateKey: "2026-12-19", steps: 300 }], "2026-12-19")).toBe(false);
-  expect(morningIn([{ _dateKey: "2026-12-19", hrv: 55 }], "2026-12-19")).toBe(true);
-  expect(morningIn([{ _dateKey: "2026-12-18", hrv: 55 }], "2026-12-19")).toBe(false);
+  expect(morningIn([{ _dateKey: "2026-12-19", hrv: 55 }], "2026-12-19")).toBe(false);
+  expect(morningIn([{ _dateKey: "2026-12-19", sleepDuration: 7.2 }], "2026-12-19")).toBe(true);
+  expect(morningIn([{ _dateKey: "2026-12-19", weight: 178 }], "2026-12-19")).toBe(true);
+  expect(morningIn([{ _dateKey: "2026-12-18", sleepDuration: 7 }], "2026-12-19")).toBe(false);
 });

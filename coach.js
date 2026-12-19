@@ -45,8 +45,9 @@ function dayTable(days, cat, today) {
     (stale.length ? `\nNo reading today or yesterday (but had data in the 7 days before): ${stale.slice(0, 40).join(", ")}` : "") };
 }
 
-// Has this morning's data arrived (sleep, HRV or a weigh-in on today's row)?
-const morningIn = (days, today) => { const t = days.find(x => x._dateKey === today) || {}; return ["sleepDur", "sleepDuration", "hrv", "weight"].some(k => typeof t[k] === "number"); };
+// Has this morning's data arrived (last night's sleep or a weigh-in on today's row)? HRV isn't used:
+// older app builds repeated the last HRV reading every day, so it doesn't prove a fresh sync.
+const morningIn = (days, today) => { const t = days.find(x => x._dateKey === today) || {}; return ["sleepDur", "sleepDuration", "weight"].some(k => typeof t[k] === "number"); };
 
 // Small, safe markdown → email HTML (bold, headings, bullets, paragraphs)
 function emailHtml(md, date) {
