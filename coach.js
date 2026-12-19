@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────
-//  Daily coaching brief: every morning (7:00 in USER_TZ) the coach compares yesterday's full day and
+//  Daily coaching brief: every morning (7:00 in USER_TZ; waits hourly until 10:00 for last night's sleep/HRV/weigh-in to sync) the coach compares yesterday's full day and
 //  this morning's readings (sleep, HRV, weigh-in) with the 7 days before, checks the user's goals and
 //  notes, and sends one brief by push (ntfy) and email. Numbers are computed here, not by the AI.
 //    POST /coaching/run {send?}   write one now (send:false = preview only)
@@ -44,6 +44,9 @@ function dayTable(days, cat, today) {
   return { y, b0, m0, text: `Metric table. "today" = ${today} so far (last night's sleep, morning readings and weigh-in are stored on the day you wake up), "yesterday" = ${y} (full day), "7-day avg" = ${b0} to ${addDay(y, -1)}, "4 weeks before" = ${m0} to ${addDay(b0, -1)}; averages are over days with data (d). % = versus the 7-day average.\n${lines.slice(0, 260).join("\n") || "(no readings today or yesterday)"}` +
     (stale.length ? `\nNo reading today or yesterday (but had data in the 7 days before): ${stale.slice(0, 40).join(", ")}` : "") };
 }
+
+// Has this morning's data arrived (sleep, HRV or a weigh-in on today's row)?
+const morningIn = (days, today) => { const t = days.find(x => x._dateKey === today) || {}; return ["sleepDur", "sleepDuration", "hrv", "weight"].some(k => typeof t[k] === "number"); };
 
 // Small, safe markdown → email HTML (bold, headings, bullets, paragraphs)
 function emailHtml(md, date) {
@@ -126,7 +129,8 @@ module.exports = function coach(app, d) {
       try {
         const cfg = await settings();
         if (!cfg.enabled || (!cfg.ntfyTopic && !cfg.email)) return;
-        const day = ymd();
+        const day = ymd(), hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: TZ(), hour: "numeric", hourCycle: "h23" }).format(new Date()));
+        if (hour < 10 && !morningIn(await loadDays(), day)) return;      // wait (hourly, up to 10:00) for last night's data to sync
         if (!(await claim(day))) return;
         const r = await write(day), sent = await deliver(r);
         console.log(`[coach] ${uid}: ${day} sent by ${sent.join(" + ") || "nothing"}`);
@@ -148,8 +152,9 @@ module.exports = function coach(app, d) {
     await dbSetMeta({ coach_targets: text }); res.json({ ok: true, targets: text });
   });
 
-  cron.schedule("0 7 * * *", daily, { timezone: TZ() });
+  cron.schedule("0 7-10 * * *", daily, { timezone: TZ() });
   return { write, deliver, daily, dayTable, emailHtml };
 };
 module.exports.dayTable = dayTable;
 module.exports.emailHtml = emailHtml;
+module.exports.morningIn = morningIn;

@@ -25,3 +25,10 @@ test("APNs provider token is a valid ES256 JWT", () => {
   expect(JSON.parse(Buffer.from(c, "base64url"))).toEqual({ iss: "TEAM1", iat: 1e9 });
   expect(crypto.verify("sha256", Buffer.from(`${h}.${c}`), { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url"))).toBe(true);
 });
+
+test("waits for this morning's data", () => {
+  const { morningIn } = require("./coach");
+  expect(morningIn([{ _dateKey: "2026-12-19", steps: 300 }], "2026-12-19")).toBe(false);
+  expect(morningIn([{ _dateKey: "2026-12-19", hrv: 55 }], "2026-12-19")).toBe(true);
+  expect(morningIn([{ _dateKey: "2026-12-18", hrv: 55 }], "2026-12-19")).toBe(false);
+});
