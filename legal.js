@@ -12,7 +12,7 @@ const TERMS_VERSION = "2026-11-24";
 
 // Tables that hold user-owned rows, and the column naming the owner
 const USER_TABLES = [["snapshots", "user_id"], ["meta", "user_id"], ["user_profiles", "user_id"], ["feedback", "user_id"],
-  ["ai_usage", "user_id"], ["jobs", "user_id"], ["changes", "user_id"], ["consents", "user_id"], ["api_keys", "user_id"], ["notes", "user_id"]];
+  ["ai_usage", "user_id"], ["jobs", "user_id"], ["changes", "user_id"], ["consents", "user_id"], ["api_keys", "user_id"], ["notes", "user_id"], ["push_devices", "user_id"]];
 
 module.exports = function legal(app, { auth, pool }) {
   let ready = null;

@@ -28,19 +28,20 @@ const SCHEMA = {
 
 // Every metric with a reading today or yesterday, against the 7 days before yesterday
 function dayTable(days, cat, today) {
-  const y = addDay(today, -1), b0 = addDay(y, -7);
+  const y = addDay(today, -1), b0 = addDay(y, -7), m0 = addDay(b0, -28);
   const at = (d) => days.find(x => x._dateKey === d) || {};
-  const T = at(today), Y = at(y), base = days.filter(x => x._dateKey >= b0 && x._dateKey < y);
+  const T = at(today), Y = at(y), base = days.filter(x => x._dateKey >= b0 && x._dateKey < y), month = days.filter(x => x._dateKey >= m0 && x._dateKey < b0);
   const num = (v) => typeof v === "number" && isFinite(v);
   const lines = [], stale = [];
   for (const k of Object.keys(cat).sort()) {
-    const vals = base.map(r => r[k]).filter(num), avg = vals.length ? vals.reduce((a, c) => a + c, 0) / vals.length : null;
-    if (!num(T[k]) && !num(Y[k])) { if (vals.length >= 4) stale.push(cat[k].label || k); continue; }
+    const mean = (rows) => { const v = rows.map(r => r[k]).filter(num); return { n: v.length, avg: v.length ? v.reduce((a, c) => a + c, 0) / v.length : null }; };
+    const { n: bn, avg } = mean(base), M = mean(month);
+    if (!num(T[k]) && !num(Y[k])) { if (bn >= 4) stale.push(cat[k].label || k); continue; }
     const pct = (v) => num(v) && avg ? ` (${v >= avg ? "+" : ""}${Math.round((v - avg) / Math.abs(avg) * 100)}%)` : "";
     lines.push(`${k}${cat[k].label ? ` "${cat[k].label}"` : ""}${cat[k].unit ? ` [${cat[k].unit}]` : ""}: ` +
-      `today ${num(T[k]) ? r2(T[k]) + pct(T[k]) : "—"} | yesterday ${num(Y[k]) ? r2(Y[k]) + pct(Y[k]) : "—"} | 7-day avg ${avg != null ? `${r2(avg)} (${vals.length}d)` : "—"}`);
+      `today ${num(T[k]) ? r2(T[k]) + pct(T[k]) : "—"} | yesterday ${num(Y[k]) ? r2(Y[k]) + pct(Y[k]) : "—"} | 7-day avg ${avg != null ? `${r2(avg)} (${bn}d)` : "—"} | 4 weeks before ${M.avg != null ? `${r2(M.avg)} (${M.n}d)` : "—"}`);
   }
-  return { y, b0, text: `Metric table. "today" = ${today} so far (last night's sleep, morning readings and weigh-in are stored on the day you wake up), "yesterday" = ${y} (full day), "7-day avg" = ${b0} to ${addDay(y, -1)}, averaged over days with data. % = versus the 7-day average.\n${lines.slice(0, 260).join("\n") || "(no readings today or yesterday)"}` +
+  return { y, b0, m0, text: `Metric table. "today" = ${today} so far (last night's sleep, morning readings and weigh-in are stored on the day you wake up), "yesterday" = ${y} (full day), "7-day avg" = ${b0} to ${addDay(y, -1)}, "4 weeks before" = ${m0} to ${addDay(b0, -1)}; averages are over days with data (d). % = versus the 7-day average.\n${lines.slice(0, 260).join("\n") || "(no readings today or yesterday)"}` +
     (stale.length ? `\nNo reading today or yesterday (but had data in the 7 days before): ${stale.slice(0, 40).join(", ")}` : "") };
 }
 
@@ -69,7 +70,7 @@ function emailHtml(md, date) {
 }
 
 module.exports = function coach(app, d) {
-  const { auth, pool, dbGetMeta, dbSetMeta, loadDays, catalog, extraPrompt, settings, getKey, Usage, model, push, email, allUsers } = d;
+  const { auth, pool, dbGetMeta, dbSetMeta, loadDays, catalog, extraPrompt, settings, getKey, Usage, model, push, appPush, email, allUsers } = d;
   const list = (m) => (Array.isArray(m.daily_briefs) ? m.daily_briefs : []);
   const targetsOf = (m) => typeof m.coach_targets === "string" ? m.coach_targets : currentUser() === OWNER ? OWNER_TARGETS : "";
 
@@ -82,12 +83,13 @@ module.exports = function coach(app, d) {
     const targets = targetsOf(m);
     const pretty = new Date(today + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
     const system = `You are BodyData's coach: direct, specific and encouraging, like a good personal trainer who has read all of the person's data. Every claim uses a number from the data. Never invent a number, a workout or a meal that isn't in the data; if something important is missing (for example last night's sleep hasn't synced or no food was logged), say so in one line instead of guessing. You are not a doctor: for anything that looks like a medical problem, suggest they talk to one.${await extraPrompt()}`;
-    const user = `Write my daily coaching brief for ${pretty}. Compare today's readings and yesterday's full day with my last 7 days, and coach me toward my goals.\n\n` +
+    const user = `Write my daily coaching brief for ${pretty}. Use yesterday's full day, this morning's readings, and how my last 7 days went against the 4 weeks before, then give me the full recommendation for today to move toward my goals.\n\n` +
       (targets ? `My daily targets: ${targets}\n\n` : "") + t.text + `\n\n` +
-      `Brief format (markdown, 120 to 220 words, no title, no preamble, no tables):\n` +
+      `Brief format (markdown, 180 to 320 words, no title, no preamble, no tables):\n` +
       `**Today's tip:** the one change that would help most today, with a concrete target.\n` +
       `### Yesterday vs your last 7 days\n3 to 5 bullets, each with the number and the 7-day average (wins and misses).\n` +
       `### This morning\n1 to 2 bullets on last night's sleep, HRV, resting heart rate or weigh-in, and what they mean for today's training (push, moderate or recover).\n` +
+      `### Your week\n2 to 3 bullets: the last 7 days against the 4 weeks before (training, nutrition, sleep, steps): what is trending the right way and what is slipping.\n` +
       `### Goal check\n1 to 2 bullets: where the main goal stands and whether the last week moved it.\n` +
       `### Today's plan\nExactly 3 specific actions with targets.\n` +
       `Use only the metrics in the table, my goals, targets and notes. If a note explains a change (a meal out, travel, a late night), connect them.`;
@@ -104,7 +106,10 @@ module.exports = function coach(app, d) {
 
   async function deliver(r) {
     const cfg = await settings(), sent = [];
-    if (cfg.ntfyTopic) { await push("Today's tip", r.push, cfg.ntfyTopic); sent.push("push"); }
+    const link = `bodydata://brief?day=${r.day}`;
+    const n = await appPush({ title: "Your daily brief", body: r.push, link, thread: "brief" }).catch(e => { console.warn("[coach] app push:", e.message); return 0; });
+    if (n) sent.push(`app push (${n})`);
+    else if (cfg.ntfyTopic) { await push("Your daily brief", r.push, cfg.ntfyTopic, link); sent.push("ntfy"); }
     if (cfg.email) { await email(r.subject, emailHtml(r.text, r.pretty), `${r.push}\n\n${r.text}\n\nhttps://bodydata.ai/dashboard`, cfg); sent.push("email"); }
     return sent;
   }

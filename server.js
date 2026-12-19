@@ -376,11 +376,15 @@ const Review = require("./review")(app, { auth, dbGetMeta, dbSetMeta, loadDays: 
   extraPrompt: async () => (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")),
   notify: async (title, body) => { const m = await dbGetMeta(); const topic = m.coaching_ntfy_topic || (currentUser() === OWNER ? process.env.NTFY_TOPIC : null); await sendPushNotification(title, body, topic); } });
 
+// Native iPhone push (APNs): device tokens + alerts that open a screen in the app
+const AppPush = require("./push")(app, { auth, pool });
+
 // Daily coaching brief (7:00 local): yesterday + this morning vs the last 7 days → push + email
 const Coach = require("./coach")(app, { auth, pool, dbGetMeta, dbSetMeta, loadDays: aiDays, catalog: metricCatalog, Usage, model: ASK_MODEL, allUsers: () => T.allUsers(),
   settings: () => getCoachingSettings(), getKey: async () => (await getCoachingSettings()).anthropicKey,
   extraPrompt: async () => (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")),
-  push: (title, body, topic) => sendPushNotification(title, body, topic, { tags: ["bulb"] }), email: (...a) => sendCoachingEmail(...a) });
+  push: (title, body, topic, click) => sendPushNotification(title, body, topic, { tags: ["bulb"], click }), appPush: (m) => AppPush.send(m),
+  email: (...a) => sendCoachingEmail(...a) });
 
 // Onboarding questionnaire answers + goal, per user
 const profileApi = require("./profile")(app, { auth, pool, dbGetMeta, loadDays, dedupHistory });
