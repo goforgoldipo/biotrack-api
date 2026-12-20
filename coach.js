@@ -99,7 +99,7 @@ function dayTable(days, cat, today) {
 const morningIn = (days, today) => { const t = days.find(x => x._dateKey === today) || {}; return ["sleepDur", "sleepDuration", "weight"].some(k => typeof t[k] === "number"); };
 
 // Small, safe markdown → email HTML (bold, headings, bullets, paragraphs)
-function emailHtml(md, date) {
+function emailHtml(md, date, day = "") {
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const inline = (s) => esc(s).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   let html = "", list = false;
@@ -118,7 +118,7 @@ function emailHtml(md, date) {
   <div style="font-size:12px;font-weight:700;letter-spacing:1.5px;color:#4f6bff;text-transform:uppercase;margin-bottom:4px">BodyData daily brief</div>
   <div style="font-size:13px;color:#667085;margin-bottom:16px">${esc(date)}</div>
   <div style="background:#ffffff;border:1px solid #e4e7ec;border-radius:14px;padding:22px 24px">${html}</div>
-  <div style="text-align:center;font-size:12px;color:#98a2b3;margin-top:18px"><a href="https://bodydata.ai/dashboard" style="color:#4f6bff;text-decoration:none">Open your dashboard</a> · Coaching from your own data, not medical advice.</div>
+  <div style="text-align:center;font-size:12px;color:#98a2b3;margin-top:18px"><a href="https://bodydata.ai/dashboard?tab=brief&amp;day=${esc(day)}" style="color:#4f6bff;text-decoration:none">Open this brief and check off your plan</a> · Coaching from your own data, not medical advice.</div>
 </div></body></html>`;
 }
 
@@ -177,7 +177,7 @@ module.exports = function coach(app, d) {
     const n = await appPush({ title: "Your daily brief", body: r.push, link, thread: "brief" }).catch(e => { console.warn("[coach] app push:", e.message); return 0; });
     if (n) sent.push(`app push (${n})`);
     else if (cfg.ntfyTopic) { await push("Your daily brief", r.push, cfg.ntfyTopic, link); sent.push("ntfy"); }
-    if (cfg.email) { await email(r.subject, emailHtml(r.text, r.pretty), `${r.push}\n\n${r.text}\n\nhttps://bodydata.ai/dashboard`, cfg); sent.push("email"); }
+    if (cfg.email) { await email(r.subject, emailHtml(r.text, r.pretty, r.day), `${r.push}\n\n${r.text}\n\nhttps://bodydata.ai/dashboard?tab=brief&day=${r.day}`, cfg); sent.push("email"); }
     return sent;
   }
 

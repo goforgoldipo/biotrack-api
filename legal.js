@@ -8,7 +8,7 @@
 //    POST /account/delete     { confirm: "DELETE" }  → removes every row this user owns
 // ─────────────────────────────────────────────────────────────────
 const { OWNER } = require("./tenancy");
-const TERMS_VERSION = "2026-11-24";
+const TERMS_VERSION = "2026-12-20";
 
 // Tables that hold user-owned rows, and the column naming the owner
 const USER_TABLES = [["snapshots", "user_id"], ["meta", "user_id"], ["user_profiles", "user_id"], ["feedback", "user_id"],
