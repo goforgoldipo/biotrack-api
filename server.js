@@ -438,7 +438,7 @@ app.post("/ask", auth, async (req, res) => {
     const client = Usage.client(anthropicKey, "ask");
     const days = await aiDays();   // without data the user hasn't allowed AI to read (e.g. WHOOP)
     const cat = metricCatalog(days);
-    const system = [{ type: "text", text: askSystemPrompt(days, cat), cache_control: { type: "ephemeral" } }, { type: "text", text: (await sections.promptBlock()) + (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")) }];
+    const system = [{ type: "text", text: askSystemPrompt(days, cat), cache_control: { type: "ephemeral" } }, { type: "text", text: (await sections.promptBlock()) + (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")) + (await Coach.promptBlock().catch(() => "")) }];
     const tools = [...ASK_TOOLS, ...sections.tools, ...Builder.tools];
 
     for (let turn = 0; turn < 12 && !closed; turn++) {

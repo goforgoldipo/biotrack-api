@@ -258,7 +258,14 @@ module.exports = function coach(app, d) {
 
   cron.schedule("0 7-10 * * *", daily, { timezone: TZ() });
   cron.schedule("0 18 * * *", evening, { timezone: TZ() });
-  return { write, deliver, daily, evening, dayTable, emailHtml };
+  // For Ask AI: the latest brief and how its plan is going, so "why skip Fitbod today?" has context
+  async function promptBlock() {
+    const m = await dbGetMeta(), b = list(m)[0]; if (!b) return "";
+    const sc = b.actions?.length ? score(b.actions, await loadDays(), b.day) : [];
+    return `\n\nThe user's latest daily coaching brief (${b.day}), which you wrote earlier:\n${b.text.slice(0, 3000)}` +
+      (sc.length ? `\nPlan status so far: ${sc.map((a, i) => `${i + 1}. ${a.text}: ${a.status}${a.value != null ? ` (${fmt(a.value)} of ${fmt(a.target)})` : ""}`).join("; ")}.` : "");
+  }
+  return { write, deliver, daily, evening, promptBlock, dayTable, emailHtml };
 };
 module.exports.dayTable = dayTable;
 module.exports.emailHtml = emailHtml;
