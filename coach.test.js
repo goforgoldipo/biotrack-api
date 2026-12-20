@@ -64,3 +64,11 @@ describe("plan scoring", () => {
     expect(lines.join(" ")).not.toMatch(/sleep/i);
   });
 });
+
+test("a reading repeated 3+ days is flagged stale", () => {
+  const { dayTable } = require("./coach");
+  const days = ["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"].map((d, i) => ({ _dateKey: d, hrv: 51.84, steps: 9000 + i }));
+  const t = dayTable(days, { hrv: { label: "HRV" }, steps: { label: "Steps" } }, "2026-12-19").text;
+  expect(t).toMatch(/hrv "HRV".*STALE/);
+  expect(t).not.toMatch(/steps "Steps".*STALE/);
+});

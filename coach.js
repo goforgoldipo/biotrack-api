@@ -83,8 +83,12 @@ function dayTable(days, cat, today) {
     const { n: bn, avg } = mean(base), M = mean(month);
     if (!num(T[k]) && !num(Y[k])) { if (bn >= 4) stale.push(cat[k].label || k); continue; }
     const pct = (v) => num(v) && avg ? ` (${v >= avg ? "+" : ""}${Math.round((v - avg) / Math.abs(avg) * 100)}%)` : "";
+    // The same exact reading 3+ days running is a device repeating an old value, not a measurement
+    const recent = days.filter(x => x._dateKey <= today && num(x[k])).slice(-4), lastV = recent[recent.length - 1]?.[k];
+    let run = 0; for (let i = recent.length - 1; i >= 0 && recent[i][k] === lastV; i--) run++;
+    const frozen = run >= 3 && !Number.isInteger(lastV) ? ` [STALE: identical reading on ${run} days since ${recent[recent.length - run]._dateKey}; treat as not measured]` : "";
     lines.push(`${k}${cat[k].label ? ` "${cat[k].label}"` : ""}${cat[k].unit ? ` [${cat[k].unit}]` : ""}: ` +
-      `today ${num(T[k]) ? r2(T[k]) + pct(T[k]) : "—"} | yesterday ${num(Y[k]) ? r2(Y[k]) + pct(Y[k]) : "—"} | 7-day avg ${avg != null ? `${r2(avg)} (${bn}d)` : "—"} | 4 weeks before ${M.avg != null ? `${r2(M.avg)} (${M.n}d)` : "—"}`);
+      `today ${num(T[k]) ? r2(T[k]) + pct(T[k]) : "—"} | yesterday ${num(Y[k]) ? r2(Y[k]) + pct(Y[k]) : "—"} | 7-day avg ${avg != null ? `${r2(avg)} (${bn}d)` : "—"} | 4 weeks before ${M.avg != null ? `${r2(M.avg)} (${M.n}d)` : "—"}${frozen}`);
   }
   return { y, b0, m0, text: `Metric table. "today" = ${today} so far (last night's sleep, morning readings and weigh-in are stored on the day you wake up), "yesterday" = ${y} (full day), "7-day avg" = ${b0} to ${addDay(y, -1)}, "4 weeks before" = ${m0} to ${addDay(b0, -1)}; averages are over days with data (d). % = versus the 7-day average.\n${lines.slice(0, 260).join("\n") || "(no readings today or yesterday)"}` +
     (stale.length ? `\nNo reading today or yesterday (but had data in the 7 days before): ${stale.slice(0, 40).join(", ")}` : "") };
@@ -148,7 +152,7 @@ module.exports = function coach(app, d) {
       `### This morning\n1 to 2 bullets on last night's sleep, HRV, resting heart rate or weigh-in, and what they mean for today's training (push, moderate or recover).\n` +
       `### Your week\n2 to 3 bullets: the last 7 days against the 4 weeks before (training, nutrition, sleep, steps): what is trending the right way and what is slipping.\n` +
       `### Goal check\n1 to 2 bullets: where the main goal stands, its pace (per week, projected date vs the target date, on track or behind) and whether the last week moved it.\n` +
-      `Don't write a Today's plan section in the brief: put exactly 3 specific actions in "actions" instead, each tied to a metric from the table when one measures it (steps, protein, calories, sleepDuration, workout minutes…), so they can be checked automatically tonight.\n` +
+      `Don't write a Today's plan section in the brief: put exactly 3 specific actions in "actions" instead, each tied to a metric from the table when one measures it (steps, protein, calories, sleepDuration, workout minutes…), so they can be checked automatically tonight. Each target must agree with my daily targets above (never looser), and a metric marked STALE can't measure an action.\n` +
       `Use only the metrics in the table, my goals, targets and notes. If a note explains a change (a meal out, travel, a late night), connect them.`;
     const client = Usage.client(key, "daily_brief");
     const msg = await client.messages.create({ model, max_tokens: 8000, thinking: { type: "adaptive" },
