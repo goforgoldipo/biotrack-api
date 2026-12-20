@@ -383,7 +383,7 @@ const AppPush = require("./push")(app, { auth, pool });
 const Coach = require("./coach")(app, { auth, pool, dbGetMeta, dbSetMeta, loadDays: aiDays, catalog: metricCatalog, Usage, model: ASK_MODEL, allUsers: () => T.allUsers(),
   settings: () => getCoachingSettings(), getKey: async () => (await getCoachingSettings()).anthropicKey,
   extraPrompt: async () => (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")),
-  push: (title, body, topic, click) => sendPushNotification(title, body, topic, { tags: ["bulb"], click }), appPush: (m) => AppPush.send(m),
+  push: (title, body, topic, click) => sendPushNotification(title, body, topic, { tags: ["bulb"], click }), appPush: (m) => AppPush.send(m), appDevices: () => AppPush.devices(),
   email: (...a) => sendCoachingEmail(...a) });
 
 // Onboarding questionnaire answers + goal, per user
@@ -972,14 +972,19 @@ async function sendCoachingEmail(subject, htmlContent, textContent, cfg) {
 async function getCoachingSettings() {
   const meta = await dbGetMeta();
   // The Anthropic key is BodyData's own (system-wide): env, else the owner's saved setting
-  const sys = currentUser() === OWNER ? meta : await dbGetMeta(OWNER);
+  const isOwner = currentUser() === OWNER, sys = isOwner ? meta : await dbGetMeta(OWNER);
+  // Env fallbacks (COACHING_EMAIL, NTFY_TOPIC, mail credentials) are the owner's own: never use them to address
+  // another user. Other users get their account email unless they set one.
+  let acct = null;
+  if (!isOwner && !meta.coaching_email) acct = (await pool.query(`SELECT email FROM users WHERE id = $1`, [currentUser()]).catch(() => ({ rows: [] }))).rows[0]?.email || null;
+  if (acct && !/@.+\./.test(acct) || /\.local$/.test(acct || "")) acct = null;
   return {
     anthropicKey: sys.coaching_anthropic_key || process.env.ANTHROPIC_API_KEY || null,
-    email:        meta.coaching_email          || process.env.COACHING_EMAIL      || null,
+    email:        meta.coaching_email          || (isOwner ? process.env.COACHING_EMAIL : acct) || null,
     resendKey:    meta.coaching_resend_key     || process.env.RESEND_API_KEY      || null,
     gmailUser:    meta.coaching_gmail_user     || process.env.GMAIL_USER          || null,
     gmailPass:    meta.coaching_gmail_pass     || process.env.GMAIL_APP_PASSWORD  || null,
-    ntfyTopic:    meta.coaching_ntfy_topic     || process.env.NTFY_TOPIC          || null,
+    ntfyTopic:    meta.coaching_ntfy_topic     || (isOwner ? process.env.NTFY_TOPIC : null) || null,
     enabled:      meta.coaching_enabled !== "false",
   };
 }
@@ -1130,7 +1135,7 @@ dbInit()
       console.log(`  SECRET_KEY: set (${SECRET.length} chars)`);
       console.log(`  CORS: ${ALLOWED.join(", ") || "all"}`);
 
-      console.log(`  Daily coaching brief: 7:00 ${process.env.USER_TZ || "America/New_York"}`);
+      console.log(`  Daily coaching brief: 7:00 ${process.env.USER_TZ || "America/New_York"} (evening check-in 18:00)`);
     });
   })
   .catch(e => {

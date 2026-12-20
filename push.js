@@ -86,6 +86,7 @@ module.exports = function push(app, { auth, pool }) {
     res.json({ configured: !!config(), devices: rows.map(r => ({ env: r.env, updatedAt: r.updated_at })) });
   });
 
-  return { send, configured: () => !!config(), migrate };
+  const devices = async () => { if (!config()) return 0; await migrate(); return (await pool.query(`SELECT COUNT(*)::int AS n FROM push_devices WHERE user_id = $1`, [currentUser()])).rows[0].n; };
+  return { send, devices, configured: () => !!config(), migrate };
 };
 module.exports.token = token;

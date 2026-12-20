@@ -5,6 +5,10 @@
 //    POST /coaching/run {send?}   write one now (send:false = preview only)
 //    GET  /coaching/briefs        recent briefs
 //    POST /coaching/targets {text} the user's own daily targets (steps, protein…), used in every brief
+//    POST /coaching/actions {day, index, done}  check off one of a brief's 3 actions by hand
+//  Each brief's "Today's plan" is 3 structured actions; ones tied to a metric are scored from the data
+//  (sleep/morning metrics on the next day's row), the next brief opens with how yesterday's plan went,
+//  and at 18:00 an evening check-in push goes out only if a measurable action is behind.
 // ─────────────────────────────────────────────────────────────────
 const cron = require("node-cron");
 const { currentUser, runAs, OWNER } = require("./tenancy");
@@ -22,9 +26,50 @@ const SCHEMA = {
   properties: {
     push: { type: "string", description: "The single most useful coaching tip for today, under 140 characters, with one number." },
     subject: { type: "string", description: "Email subject, under 70 characters." },
-    brief: { type: "string", description: "The brief in markdown." },
+    brief: { type: "string", description: "The brief in markdown, without the Today's plan section." },
+    actions: { type: "array", description: "Today's plan: exactly 3 specific actions.", items: {
+      type: "object", additionalProperties: false, required: ["text", "metric", "target", "direction"],
+      properties: {
+        text: { type: "string", description: "The action with its target, under 110 characters, e.g. \"Walk to 10,000 steps (two 20-minute walks)\"." },
+        metric: { type: "string", description: "The metric key from the table that measures this action (e.g. steps, protein, sleepDuration), or \"\" if no metric measures it." },
+        target: { type: "number", description: "The target value in the metric's unit, or 0 if metric is \"\"." },
+        direction: { type: "string", enum: ["at_least", "at_most", "none"] },
+      } } },
   },
 };
+
+// Metrics recorded on the day you wake up: an action for tonight's sleep is scored on tomorrow's row
+const NEXT_DAY = /^(sleep|deepSleep|remSleep|lightSleep|awake|hrv|restingHR|readiness|weight|bodyFat|spo2|respiratoryRate|wristTemp)/i;
+const scoredOn = (a, day) => a.metric && NEXT_DAY.test(a.metric) ? addDay(day, 1) : day;
+const fmt = (v) => Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : String(r2(v));
+
+// Status of each action: done / missed / open (day not over or no reading yet) / manual check-offs win
+function score(actions, days, day, today = ymd()) {
+  const at = (d) => days.find(x => x._dateKey === d) || {};
+  return (actions || []).map(a => {
+    if (typeof a.done === "boolean") return { ...a, status: a.done ? "done" : "missed", by: "you" };
+    if (!a.metric || a.direction === "none") return { ...a, status: "open" };
+    const d = scoredOn(a, day), v = at(d)[a.metric], over = d < today;
+    if (typeof v !== "number") return { ...a, status: over ? "no data" : "open", value: null };
+    const met = a.direction === "at_most" ? v <= a.target : v >= a.target;
+    return { ...a, value: r2(v), status: met ? (a.direction === "at_most" && !over ? "open" : "done") : over ? "missed" : "open" };
+  });
+}
+const tally = (sc) => ({ done: sc.filter(a => a.status === "done").length, scored: sc.filter(a => a.status === "done" || a.status === "missed").length, total: sc.length });
+
+// Plain-language evening nudge for measurable actions that are behind (no AI call)
+function eveningLines(sc, cat) {
+  const out = [];
+  for (const a of sc) {
+    if (a.status !== "open" || !a.metric || a.direction !== "at_least" || typeof a.value !== "number" || a.value >= a.target) continue;
+    const gap = a.target - a.value, u = cat?.[a.metric]?.unit || "", label = (cat?.[a.metric]?.label || a.metric).toLowerCase();
+    if (/^steps$/i.test(a.metric)) out.push(`${fmt(a.value)} / ${fmt(a.target)} steps: a ${Math.max(5, Math.ceil(gap / 110 / 5) * 5)}-minute walk closes it`);
+    else out.push(`${fmt(a.value)} / ${fmt(a.target)}${u ? " " + u : ""} ${label}: ${fmt(gap)}${u ? " " + u : ""} to go`);
+  }
+  for (const a of sc) if (a.metric && a.direction === "at_least" && a.status === "open" && a.value == null && !NEXT_DAY.test(a.metric))
+    out.push(`nothing logged for ${(cat?.[a.metric]?.label || a.metric).toLowerCase()} yet`);
+  return out;
+}
 
 // Every metric with a reading today or yesterday, against the 7 days before yesterday
 function dayTable(days, cat, today) {
@@ -75,6 +120,7 @@ function emailHtml(md, date) {
 
 module.exports = function coach(app, d) {
   const { auth, pool, dbGetMeta, dbSetMeta, loadDays, catalog, extraPrompt, settings, getKey, Usage, model, push, appPush, email, allUsers } = d;
+  const appDevices = d.appDevices || (async () => 0);
   const list = (m) => (Array.isArray(m.daily_briefs) ? m.daily_briefs : []);
   const targetsOf = (m) => typeof m.coach_targets === "string" ? m.coach_targets : currentUser() === OWNER ? OWNER_TARGETS : "";
 
@@ -85,17 +131,24 @@ module.exports = function coach(app, d) {
     const t = dayTable(days, cat, today);
     if (!days.some(x => x._dateKey >= t.b0)) throw new Error("No data in the last 8 days yet.");
     const targets = targetsOf(m);
+    // How yesterday's plan went (scored from the data, plus anything checked off by hand)
+    const prev = list(m).find(x => x.day === addDay(today, -1));
+    const pSc = prev?.actions?.length ? score(prev.actions, days, prev.day, today) : null;
+    const streak = streakOf(list(m), days, today);
+    const plan = pSc ? `Yesterday's plan (${prev.day}): ` + pSc.map((a, i) => `${i + 1}. ${a.text} → ${a.status}${a.value != null ? ` (${fmt(a.value)} vs ${fmt(a.target)})` : ""}`).join("; ") +
+      `. ${tally(pSc).done} of ${pSc.length} done.${streak > 1 ? ` Plan streak: ${streak} days in a row with at least 2 of 3 done.` : ""}\n\n` : "";
     const pretty = new Date(today + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
     const system = `You are BodyData's coach: direct, specific and encouraging, like a good personal trainer who has read all of the person's data. Every claim uses a number from the data. Never invent a number, a workout or a meal that isn't in the data; if something important is missing (for example last night's sleep hasn't synced or no food was logged), say so in one line instead of guessing. You are not a doctor: for anything that looks like a medical problem, suggest they talk to one.${await extraPrompt()}`;
     const user = `Write my daily coaching brief for ${pretty}. Use yesterday's full day, this morning's readings, and how my last 7 days went against the 4 weeks before, then give me the full recommendation for today to move toward my goals.\n\n` +
-      (targets ? `My daily targets: ${targets}\n\n` : "") + t.text + `\n\n` +
+      (targets ? `My daily targets: ${targets}\n\n` : `I haven't set daily targets yet: pick 3 to 4 sensible daily targets from my goal, profile and recent averages, and state them in the Goal check.\n\n`) + plan + t.text + `\n\n` +
       `Brief format (markdown, 180 to 320 words, no title, no preamble, no tables):\n` +
       `**Today's tip:** the one change that would help most today, with a concrete target.\n` +
+      (pSc ? `### Yesterday's plan\nOne line: how many of yesterday's 3 actions got done (use the statuses above; "open" or "no data" means it couldn't be checked), with the numbers, and what to adjust.\n` : "") +
       `### Yesterday vs your last 7 days\n3 to 5 bullets, each with the number and the 7-day average (wins and misses).\n` +
       `### This morning\n1 to 2 bullets on last night's sleep, HRV, resting heart rate or weigh-in, and what they mean for today's training (push, moderate or recover).\n` +
       `### Your week\n2 to 3 bullets: the last 7 days against the 4 weeks before (training, nutrition, sleep, steps): what is trending the right way and what is slipping.\n` +
-      `### Goal check\n1 to 2 bullets: where the main goal stands and whether the last week moved it.\n` +
-      `### Today's plan\nExactly 3 specific actions with targets.\n` +
+      `### Goal check\n1 to 2 bullets: where the main goal stands, its pace (per week, projected date vs the target date, on track or behind) and whether the last week moved it.\n` +
+      `Don't write a Today's plan section in the brief: put exactly 3 specific actions in "actions" instead, each tied to a metric from the table when one measures it (steps, protein, calories, sleepDuration, workout minutes…), so they can be checked automatically tonight.\n` +
       `Use only the metrics in the table, my goals, targets and notes. If a note explains a change (a meal out, travel, a late night), connect them.`;
     const client = Usage.client(key, "daily_brief");
     const msg = await client.messages.create({ model, max_tokens: 8000, thinking: { type: "adaptive" },
@@ -103,7 +156,13 @@ module.exports = function coach(app, d) {
     const txt = msg.content.filter(b => b.type === "text").map(b => b.text).join("");
     let o; try { o = JSON.parse(txt); } catch { throw new Error("The brief didn't finish."); }
     if (!o.brief?.trim()) throw new Error("The brief came back empty.");
-    const r = { day: today, push: String(o.push || "").trim().slice(0, 240), subject: String(o.subject || `Your brief for ${pretty}`).trim().slice(0, 120), text: o.brief.trim(), at: new Date().toISOString() };
+    const actions = (Array.isArray(o.actions) ? o.actions : []).slice(0, 3).map(a => {
+      const metric = cat[a.metric] ? a.metric : "", direction = metric && ["at_least", "at_most"].includes(a.direction) ? a.direction : "none";
+      return { text: String(a.text || "").trim().slice(0, 160), metric: direction === "none" ? "" : metric, target: direction === "none" ? 0 : Number(a.target) || 0, direction };
+    }).filter(a => a.text);
+    const body = o.brief.trim().replace(/\n#{1,4}\s*Today's plan[\s\S]*$/i, "").trim() +
+      (actions.length ? `\n\n### Today's plan\n${actions.map((a, i) => `${i + 1}. ${a.text}`).join("\n")}` : "");
+    const r = { day: today, push: String(o.push || "").trim().slice(0, 240), subject: String(o.subject || `Your brief for ${pretty}`).trim().slice(0, 120), text: body, actions, at: new Date().toISOString() };
     await dbSetMeta({ daily_briefs: [r, ...list(await dbGetMeta()).filter(x => x.day !== today)].slice(0, 30), last_coaching_brief: r.text, last_coaching_date: r.at });
     return { ...r, pretty };
   }
@@ -129,7 +188,7 @@ module.exports = function coach(app, d) {
     for (const uid of await allUsers().catch(() => [])) await runAs(uid, async () => {
       try {
         const cfg = await settings();
-        if (!cfg.enabled || (!cfg.ntfyTopic && !cfg.email)) return;
+        if (!cfg.enabled || (!cfg.ntfyTopic && !cfg.email && !(await appDevices()))) return;
         const day = ymd(), hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: TZ(), hour: "numeric", hourCycle: "h23" }).format(new Date()));
         if (hour < 10 && !morningIn(await loadDays(), day)) return;      // wait (hourly, up to 10:00) for last night's data to sync
         if (!(await claim(day))) return;
@@ -139,6 +198,48 @@ module.exports = function coach(app, d) {
     });
   }
 
+  // Days in a row (ending yesterday) where at least 2 of the plan's 3 actions got done
+  function streakOf(briefs, days, today) {
+    let n = 0;
+    for (let dd = addDay(today, -1); ; dd = addDay(dd, -1)) {
+      const b = briefs.find(x => x.day === dd); if (!b?.actions?.length) break;
+      if (tally(score(b.actions, days, dd, today)).done >= 2) n++; else break;
+    }
+    return n;
+  }
+
+  // 18:00 check-in: only when a measurable action from today's plan is behind
+  async function evening() {
+    for (const uid of await allUsers().catch(() => [])) await runAs(uid, async () => {
+      try {
+        const cfg = await settings(); if (!cfg.enabled) return;
+        const day = ymd(), m = await dbGetMeta(), b = list(m).find(x => x.day === day);
+        if (!b?.actions?.length || m.coach_evening_day === day) return;
+        const days = await loadDays(), row = days.find(x => x._dateKey === day); if (!row) return;
+        const lines = eveningLines(score(b.actions, days, day), catalog(days)); if (!lines.length) return;
+        const { rows } = await pool.query(`INSERT INTO meta (user_id, key, value) VALUES ($1, 'coach_evening_day', $2)
+          ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value WHERE meta.value IS DISTINCT FROM EXCLUDED.value RETURNING key`, [uid, JSON.stringify(day)]);
+        if (!rows.length) return;
+        const asOf = row._receivedAt && Date.now() - Date.parse(row._receivedAt) > 3 * 3600e3
+          ? ` (as of ${new Date(row._receivedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: TZ() })}; open BodyData to update)` : "";
+        const body = lines.slice(0, 3).map(l => l[0].toUpperCase() + l.slice(1)).join(". ") + "." + asOf;
+        const link = `bodydata://brief?day=${day}`;
+        const n = await appPush({ title: "Evening check-in", body, link, thread: "brief" }).catch(() => 0);
+        if (!n && cfg.ntfyTopic) await push("Evening check-in", body, cfg.ntfyTopic, link);
+        console.log(`[coach] ${uid}: evening check-in (${lines.length} behind)`);
+      } catch (e) { console.error(`[coach] evening ${uid}: ${e.message}`); }
+    });
+  }
+
+  app.post("/coaching/actions", auth, async (req, res) => {
+    const { day, index, done } = req.body || {};
+    const m = await dbGetMeta(), all = list(m), b = all.find(x => x.day === day);
+    if (!b?.actions?.[index]) return res.status(404).json({ error: "No such action." });
+    b.actions[index] = { ...b.actions[index] }; if (typeof done === "boolean") b.actions[index].done = done; else delete b.actions[index].done;
+    await dbSetMeta({ daily_briefs: all });
+    res.json({ ok: true, actions: score(b.actions, await loadDays(), b.day) });
+  });
+
   app.post("/coaching/run", auth, async (req, res) => {
     try {
       const r = await write(), sent = req.body?.send === false ? [] : await deliver(r);
@@ -146,7 +247,9 @@ module.exports = function coach(app, d) {
     } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
   });
   app.get("/coaching/briefs", auth, async (req, res) => {
-    const m = await dbGetMeta(); res.json({ briefs: list(m).slice(0, 14), targets: targetsOf(m) });
+    const m = await dbGetMeta(), days = await loadDays(), today = ymd(), briefs = list(m).slice(0, 14);
+    res.json({ briefs: briefs.map(b => b.actions?.length ? { ...b, actions: score(b.actions, days, b.day, today) } : b),
+      targets: targetsOf(m), streak: streakOf(list(m), days, today) });
   });
   app.post("/coaching/targets", auth, async (req, res) => {
     const text = String(req.body?.text ?? "").trim().slice(0, 1500);
@@ -154,8 +257,10 @@ module.exports = function coach(app, d) {
   });
 
   cron.schedule("0 7-10 * * *", daily, { timezone: TZ() });
-  return { write, deliver, daily, dayTable, emailHtml };
+  cron.schedule("0 18 * * *", evening, { timezone: TZ() });
+  return { write, deliver, daily, evening, dayTable, emailHtml };
 };
 module.exports.dayTable = dayTable;
 module.exports.emailHtml = emailHtml;
 module.exports.morningIn = morningIn;
+Object.assign(module.exports, { score, tally, eveningLines, scoredOn });

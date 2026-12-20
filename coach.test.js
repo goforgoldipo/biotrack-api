@@ -34,3 +34,33 @@ test("waits for this morning's data", () => {
   expect(morningIn([{ _dateKey: "2026-12-19", weight: 178 }], "2026-12-19")).toBe(true);
   expect(morningIn([{ _dateKey: "2026-12-18", sleepDuration: 7 }], "2026-12-19")).toBe(false);
 });
+
+describe("plan scoring", () => {
+  const { score, tally, eveningLines, scoredOn } = require("./coach");
+  const days = [
+    { _dateKey: "2026-12-18", steps: 12000, protein: 150 },
+    { _dateKey: "2026-12-19", steps: 6000, sleepDuration: 7.8 },
+  ];
+  const acts = [
+    { text: "Walk 10k", metric: "steps", target: 10000, direction: "at_least" },
+    { text: "180 g protein", metric: "protein", target: 180, direction: "at_least" },
+    { text: "Sleep 7.5 h", metric: "sleepDuration", target: 7.5, direction: "at_least" },
+  ];
+  test("past day: done, missed, and sleep scored on the wake-up day", () => {
+    expect(scoredOn(acts[2], "2026-12-18")).toBe("2026-12-19");
+    const sc = score(acts, days, "2026-12-18", "2026-12-19");
+    expect(sc.map(a => a.status)).toEqual(["done", "missed", "done"]);
+    expect(tally(sc)).toEqual({ done: 2, scored: 3, total: 3 });
+  });
+  test("today stays open until met; manual check-off wins", () => {
+    const sc = score([acts[0], { ...acts[1], done: true }, { text: "Stretch", metric: "", target: 0, direction: "none" }], days, "2026-12-19", "2026-12-19");
+    expect(sc.map(a => a.status)).toEqual(["open", "done", "open"]);
+  });
+  test("evening lines only for measurable actions that are behind", () => {
+    const sc = score(acts, days, "2026-12-19", "2026-12-19");
+    const lines = eveningLines(sc, { steps: { label: "Steps" }, protein: { label: "Protein", unit: "g" } });
+    expect(lines[0]).toMatch(/6,000 \/ 10,000 steps: a \d+-minute walk/);
+    expect(lines.join(" ")).toMatch(/nothing logged for protein/);
+    expect(lines.join(" ")).not.toMatch(/sleep/i);
+  });
+});
