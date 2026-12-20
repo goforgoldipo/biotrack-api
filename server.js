@@ -278,6 +278,10 @@ function bucketKey(date, g) {
 
 function queryMetrics(days, { metrics = [], start, end, granularity = "day" }) {
   const g = ["day", "week", "month", "year"].includes(granularity) ? granularity : "day";
+  // Daily data with no start date: the last 60 days (the full history at day level is too many points,
+  // and the model used to retry the same call until it ran out of turns)
+  let defaulted = false;
+  if (g === "day" && !start) { const last = end || days[days.length - 1]?._dateKey; if (last) { start = new Date(Date.parse(last + "T12:00:00Z") - 59 * 864e5).toISOString().slice(0, 10); defaulted = true; } }
   const rows = days.filter(d => (!start || d._dateKey >= start) && (!end || d._dateKey <= end));
   const out = {};
   for (const m of metrics.slice(0, 25)) {
@@ -293,7 +297,8 @@ function queryMetrics(days, { metrics = [], start, end, granularity = "day" }) {
       : [...b].map(([k, x]) => ({ period: k, avg: r(x.sum / x.n), min: r(x.min), max: r(x.max), total: r(x.sum), days: x.n }));
     if (g === "day" && out[m].length > 400) out[m] = { note: "Too many daily points — use week or month granularity for this range.", points: out[m].length };
   }
-  return { start: start || rows[0]?._dateKey, end: end || rows[rows.length - 1]?._dateKey, granularity: g, data: out };
+  return { start: start || rows[0]?._dateKey, end: end || rows[rows.length - 1]?._dateKey, granularity: g, data: out,
+    ...(defaulted ? { note: "No start date given, so this is the last 60 days. Pass start/end for another range, or week/month granularity for longer ones." } : {}) };
 }
 
 const ASK_TOOLS = [
@@ -441,7 +446,13 @@ app.post("/ask", auth, async (req, res) => {
     const system = [{ type: "text", text: askSystemPrompt(days, cat), cache_control: { type: "ephemeral" } }, { type: "text", text: (await sections.promptBlock()) + (await Builder.promptBlock().catch(() => "")) + (await profileApi.promptBlock().catch(() => "")) + (await Notes.promptBlock().catch(() => "")) + (await Coach.promptBlock().catch(() => "")) }];
     const tools = [...ASK_TOOLS, ...sections.tools, ...Builder.tools];
 
-    for (let turn = 0; turn < 12 && !closed; turn++) {
+    const MAX_TURNS = 12;
+    for (let turn = 0; turn < MAX_TURNS && !closed; turn++) {
+      const last = turn === MAX_TURNS - 1;   // last turn: no more tool calls, answer with what's been gathered
+      if (last && turn > 0) {   // tool results are the last user message; add the nudge to it (no two user turns in a row)
+        const m = messages[messages.length - 1];
+        if (m.role === "user" && Array.isArray(m.content)) m.content.push({ type: "text", text: "(You've used all your data lookups. Answer now from what you have.)" });
+      }
       const stream = client.beta.messages.stream({
         model: ASK_MODEL,
         max_tokens: 32000,
@@ -451,6 +462,7 @@ app.post("/ask", auth, async (req, res) => {
         output_config: { effort: "high" },
         system,
         tools,
+        ...(last ? { tool_choice: { type: "none" } } : {}),
         messages,
       });
       stream.on("text", (t) => { if (!closed) send({ type: "text", text: t }); });
