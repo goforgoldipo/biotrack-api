@@ -69,6 +69,21 @@ module.exports = function push(app, { auth, pool }) {
     return ok;
   }
 
+  // Silent push: wakes the BodyData app in the background to re-read Apple Health and sync (no banner).
+  async function wake(extra = {}) {
+    const c = config(); if (!c) return 0;
+    await migrate();
+    const { rows } = await pool.query(`SELECT token, env FROM push_devices WHERE user_id = $1`, [currentUser()]);
+    let ok = 0;
+    for (const d of rows) {
+      const r = await post(HOSTS[d.env] || HOSTS.production, `/3/device/${d.token}`,
+        { authorization: `bearer ${token(c)}`, "apns-topic": c.topic, "apns-push-type": "background", "apns-priority": "5" },
+        { aps: { "content-available": 1 }, bodydata: "sync", ...extra });
+      if (r.status === 200) ok++; else console.warn(`[push] wake ${d.token.slice(0, 8)}…: ${r.status} ${r.reason}`);
+    }
+    return ok;
+  }
+
   app.post("/push/register", auth, async (req, res) => {
     const t = String(req.body?.token || "").toLowerCase(), env = req.body?.env === "sandbox" ? "sandbox" : "production";
     if (!/^[0-9a-f]{64,200}$/.test(t)) return res.status(400).json({ error: "Invalid device token." });
@@ -87,6 +102,6 @@ module.exports = function push(app, { auth, pool }) {
   });
 
   const devices = async () => { if (!config()) return 0; await migrate(); return (await pool.query(`SELECT COUNT(*)::int AS n FROM push_devices WHERE user_id = $1`, [currentUser()])).rows[0].n; };
-  return { send, devices, configured: () => !!config(), migrate };
+  return { send, wake, devices, configured: () => !!config(), migrate };
 };
 module.exports.token = token;

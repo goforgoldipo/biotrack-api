@@ -627,6 +627,24 @@ app.post("/import/file", auth, async (req, res) => {
   }
 });
 
+// GET /feeds — each app's green/amber/red status (same as the daily brief). POST /feeds/resync asks the iPhone to sync now.
+app.get("/feeds", auth, async (req, res) => {
+  try {
+    const days = await aiDays(), meta = await dbGetMeta();
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: process.env.USER_TZ || "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const fs = require("./feeds").feedStatus(days, metricCatalog(days), today);
+    res.json({ ...fs, resyncRequestedAt: meta.resync_requested_at || null });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post("/feeds/resync", auth, async (req, res) => {
+  try {
+    const app_ = String(req.body?.app || "").slice(0, 80);
+    const sent = await AppPush.wake(app_ ? { app: app_ } : {});
+    await dbSetMeta({ resync_requested_at: new Date().toISOString() });
+    res.json({ ok: true, sent });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // GET /sources — every app feeding BioTrack, how, and how fresh
 const DETAIL_GAPS = { fitbod: "Apple Health gets each session (time, calories, heart rate). Sets, reps and weights only come from Fitbod's CSV export." };
 app.get("/sources", auth, async (req, res) => {
