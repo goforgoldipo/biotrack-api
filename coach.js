@@ -118,7 +118,7 @@ function emailHtml(md, date, day = "", fs = null) {
   const when = (n) => n === 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
   const feeds = fs?.feeds?.length ? `<div style="background:#ffffff;border:1px solid #e4e7ec;border-radius:14px;padding:14px 18px;margin-top:12px">
     <div style="font-size:13px;font-weight:700;color:#101828;margin-bottom:6px">Your data feeds</div>
-    ${fs.feeds.map(f => `<div style="font-size:13px;margin:3px 0"><span style="display:inline-block;width:8px;height:8px;border-radius:4px;background:${dot[f.status]};margin-right:8px"></span><b style="color:#101828">${esc(f.name)}</b> <span style="color:#667085">· last ${f.kind === "workouts" ? "workout" : "data"} ${when(f.daysSince)}</span></div>`).join("")}</div>` : "";
+    ${fs.feeds.map(f => `<div style="font-size:13px;margin:3px 0"><span style="display:inline-block;width:8px;height:8px;border-radius:4px;background:${dot[f.status]};margin-right:8px"></span><b style="color:#101828">${esc(f.name)}</b> <span style="color:#667085">· last ${f.kind === "workouts" ? "workout" : f.kind === "weigh-ins" ? "weigh-in" : "data"} ${when(f.daysSince)}</span></div>`).join("")}</div>` : "";
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
 <body style="margin:0;padding:0;background:#f4f5f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#344054;font-size:15px;line-height:1.6">
 <div style="max-width:600px;margin:0 auto;padding:28px 16px">

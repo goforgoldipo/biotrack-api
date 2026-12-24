@@ -149,8 +149,13 @@ function dedupHistory(rawSnaps, days, keepDateKey = false) {
     if (!byDate[key]) {
       byDate[key] = { ...snap };
     } else {
+      // Which apps wrote each metric: combine every sync of the day (a thin background sync mustn't hide the rest)
+      if (snap.hkSources && typeof snap.hkSources === "object") {
+        const hs = byDate[key].hkSources = { ...(byDate[key].hkSources || {}) };
+        for (const [mk, list] of Object.entries(snap.hkSources)) hs[mk] = [...new Set([...(hs[mk] || []), ...(list || [])])];
+      }
       for (const [k, v] of Object.entries(snap)) {
-        if (k.startsWith("_")) continue;
+        if (k.startsWith("_") || k === "hkSources") continue;
         if (v !== null && v !== undefined && v !== "" && v !== 0) {
           const existing = byDate[key][k];
           if (existing === null || existing === undefined || existing === "" || existing === 0) {

@@ -16,7 +16,21 @@ function displayName(n) {
   return n;
 }
 const IGNORE = /^(bluetooth device|health)$/i;   // generic writers, not an app the user set up
-const workoutOnly = (keys) => keys.length > 0 && keys.every(k => /^hkw_/.test(k));
+// Apple Health type names (hkSources keys) → plain words
+const WORDS = { stepCount: "steps", heartRate: "heart rate", heartRateVariabilitySDNN: "HRV", restingHeartRate: "resting heart rate", activeEnergyBurned: "active calories",
+  basalEnergyBurned: "resting calories", appleStandTime: "stand time", appleExerciseTime: "exercise minutes", flightsClimbed: "flights climbed", walkingSpeed: "walking speed",
+  bodyMass: "weight", bodyMassIndex: "BMI", bodyFatPercentage: "body fat", leanBodyMass: "lean mass", sleepAnalysis: "sleep", oxygenSaturation: "blood oxygen",
+  respiratoryRate: "breathing rate", distanceWalkingRunning: "distance", dietaryEnergyConsumed: "calories eaten", dietaryProtein: "protein", vo2Max: "VO2 max",
+  calories: "food log", protein: "protein", sleepDuration: "sleep", hrv: "HRV", restingHR: "resting heart rate", steps: "steps", weight: "weight" };
+function word(k, cat) {
+  if (/^hkw_/.test(k)) return "workouts";
+  const base = k.replace(/^hk[a-z]?_/, "");
+  if (WORDS[base]) return WORDS[base];
+  if (cat[k]?.label) return cat[k].label;
+  return base.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+}
+// Workout apps and scales write on some days only, so they get more slack before turning red
+const SESSION_HINT = /^(workouts|weight|body fat|BMI|lean mass)$/;
 
 /**
  * @param days  deduped day rows (with _dateKey, hkSources, _receivedAt)
@@ -30,24 +44,29 @@ function feedStatus(days, cat = {}, today) {
     if (!d.hkSources || d._dateKey > today || between(d._dateKey, today) > 60) continue;
     for (const [k, list] of Object.entries(d.hkSources)) for (const raw of list || []) {
       if (IGNORE.test(raw)) continue;
-      const name = displayName(raw), a = apps.get(name) || { name, last: d._dateKey, keys: new Set() };
+      const name = displayName(raw), a = apps.get(name) || { name, last: d._dateKey, keys: new Set(), dates: new Set() };
       if (d._dateKey > a.last) a.last = d._dateKey;
-      a.keys.add(k); apps.set(name, a);
+      a.keys.add(k); a.dates.add(d._dateKey); apps.set(name, a);
     }
   }
   // Food log: whichever service writes it (MyFitnessPal export, Apple Health…), the last day with food logged
   const food = days.filter(d => d._dateKey <= today && (d.calories > 0 || d.protein > 0)).slice(-1)[0];
   if (food && between(food._dateKey, today) <= 60) {
     const mfp = apps.get("MyFitnessPal");
-    if (!mfp || food._dateKey > mfp.last) apps.set("MyFitnessPal", { name: "MyFitnessPal", last: food._dateKey, keys: new Set([...(mfp?.keys || []), "calories", "protein"]), food: true });
+    if (!mfp || food._dateKey > mfp.last) apps.set("MyFitnessPal", { name: "MyFitnessPal", last: food._dateKey, keys: new Set(["calories", "protein"]), dates: new Set(), food: true });
   }
   const feeds = [...apps.values()].map(a => {
-    const keys = [...a.keys], kind = workoutOnly(keys) ? "workouts" : a.food ? "food" : "daily";
+    const keys = [...a.keys], words = [...new Set(keys.map(k => word(k, cat)))];
+    // How regularly it writes: share of the last 30 days (since it first appeared) with data
+    const first = [...a.dates].sort()[0] || a.last, span = Math.min(30, between(first, today) + 1);
+    const regular = a.food || [...a.dates].filter(x => between(x, today) < 30).length / Math.max(1, span) >= 0.6;
+    const kind = a.food ? "food" : words.includes("workouts") && !regular ? "workouts" : !regular && words.some(w => SESSION_HINT.test(w)) ? (words.includes("weight") ? "weigh-ins" : "workouts") : "daily";
     const n = between(a.last, today);
-    const [g, y] = kind === "workouts" ? [3, 6] : kind === "food" ? [1, 2] : [1, 2];   // green ≤ g days, amber ≤ y, red beyond
-    const label = (k) => /^hkw_/.test(k) ? "workouts" : (cat[k]?.label || k).replace(/^hk_/, "");
-    return { name: a.name, kind, last: a.last, daysSince: n, status: n <= g ? "green" : n <= y ? "amber" : "red",
-      provides: [...new Set(keys.map(label))].slice(0, 4) };
+    const [g, y] = kind === "daily" || kind === "food" ? [1, 2] : [3, 7];   // green ≤ g days, amber ≤ y, red beyond
+    // Most telling things first (sleep, HRV, workouts, weight…) rather than heart-rate samples
+    const order = ["sleep", "HRV", "workouts", "weight", "body fat", "steps", "food log", "protein", "resting heart rate", "active calories"];
+    words.sort((p, q) => ((order.indexOf(p) + 1) || 99) - ((order.indexOf(q) + 1) || 99));
+    return { name: a.name, kind, last: a.last, daysSince: n, status: n <= g ? "green" : n <= y ? "amber" : "red", provides: words.slice(0, 4) };
   }).filter(f => f.daysSince <= 45)                       // long-gone apps aren't "your" feeds any more
     .sort((a, b) => ({ red: 0, amber: 1, green: 2 })[a.status] - ({ red: 0, amber: 1, green: 2 })[b.status] || a.name.localeCompare(b.name));
   // The iPhone app itself: if it stops syncing, every Apple Health feed looks stale
@@ -62,7 +81,7 @@ const ago = (n) => n === 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
 function feedPrompt(fs) {
   if (!fs?.feeds?.length) return "";
   return `Data feeds (when each app last sent data to BodyData; green = current, amber = late, red = stopped). BodyData iPhone app last synced ${fs.phone.hours == null ? "never" : fs.phone.hours < 1 ? "under an hour ago" : `${fs.phone.hours} h ago`} (${fs.phone.status}). ` +
-    fs.feeds.map(f => `${f.name}: ${f.status}, last ${f.kind === "workouts" ? "workout" : "data"} ${ago(f.daysSince)} (${f.last}; provides ${f.provides.join(", ")})`).join("; ") +
+    fs.feeds.map(f => `${f.name}: ${f.status}, last ${f.kind === "workouts" ? "workout" : f.kind === "weigh-ins" ? "weigh-in" : "data"} ${ago(f.daysSince)} (${f.last}; provides ${f.provides.join(", ")})`).join("; ") +
     `. If a red feed explains a gap in the numbers (e.g. no HRV because the watch stopped sending), say so in one line and how to fix it (open the app, charge or wear the device, check Apple Health permissions).`;
 }
 

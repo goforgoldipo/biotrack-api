@@ -77,8 +77,10 @@ describe("data feeds", () => {
   const { feedStatus } = require("./feeds");
   const today = "2026-12-24";
   const days = [
-    { _dateKey: "2026-12-16", hkSources: { hrv: ["Brandon’s Apple Watch"], restingHR: ["Brandon’s Apple Watch"] } },
-    { _dateKey: "2026-12-19", hkSources: { hkw_count: ["Fitbod"], hkw_minutes: ["Fitbod"] } },
+    ...["2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15"].map(d => ({ _dateKey: d, hkSources: { heartRateVariabilitySDNN: ["Brandon’s Apple Watch"] } })),
+    { _dateKey: "2026-12-16", hkSources: { heartRateVariabilitySDNN: ["Brandon’s Apple Watch"], restingHeartRate: ["Brandon’s Apple Watch"] } },
+    { _dateKey: "2026-12-12", hkSources: { hkw_count: ["Fitbod"], heartRate: ["Fitbod"] } },
+    { _dateKey: "2026-12-19", hkSources: { hkw_count: ["Fitbod"], hkw_minutes: ["Fitbod"], activeEnergyBurned: ["Fitbod"] } },
     { _dateKey: "2026-12-23", calories: 2100, protein: 190 },
     { _dateKey: "2026-12-24", hkSources: { sleepDuration: ["Oura"], steps: ["Bluetooth Device"] }, _receivedAt: new Date().toISOString() },
   ];
