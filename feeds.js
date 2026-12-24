@@ -60,7 +60,10 @@ function feedStatus(days, cat = {}, today) {
     // How regularly it writes: share of the last 30 days (since it first appeared) with data
     const first = [...a.dates].sort()[0] || a.last, span = Math.min(30, between(first, today) + 1);
     const regular = a.food || [...a.dates].filter(x => between(x, today) < 30).length / Math.max(1, span) >= 0.6;
-    const kind = a.food ? "food" : words.includes("workouts") && !regular ? "workouts" : !regular && words.some(w => SESSION_HINT.test(w)) ? (words.includes("weight") ? "weigh-ins" : "workouts") : "daily";
+    // Workout apps (and gym equipment) and scales write only on days you use them; devices you wear or carry write every day
+    const everyDay = words.some(w => ["sleep", "HRV"].includes(w)) || (words.includes("steps") && !/gymkit/i.test(a.name) && regular);
+    const kind = a.food ? "food" : everyDay ? "daily" : words.includes("workouts") || /gymkit/i.test(a.name) ? "workouts"
+      : words.some(w => SESSION_HINT.test(w)) ? (words.includes("weight") ? "weigh-ins" : "workouts") : regular ? "daily" : "workouts";
     const n = between(a.last, today);
     const [g, y] = kind === "daily" || kind === "food" ? [1, 2] : [3, 7];   // green ≤ g days, amber ≤ y, red beyond
     // Most telling things first (sleep, HRV, workouts, weight…) rather than heart-rate samples
