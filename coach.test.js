@@ -72,3 +72,26 @@ test("a reading repeated 3+ days is flagged stale", () => {
   expect(t).toMatch(/hrv "HRV".*STALE/);
   expect(t).not.toMatch(/steps "Steps".*STALE/);
 });
+
+describe("data feeds", () => {
+  const { feedStatus } = require("./feeds");
+  const today = "2026-12-24";
+  const days = [
+    { _dateKey: "2026-12-16", hkSources: { hrv: ["Brandon’s Apple Watch"], restingHR: ["Brandon’s Apple Watch"] } },
+    { _dateKey: "2026-12-19", hkSources: { hkw_count: ["Fitbod"], hkw_minutes: ["Fitbod"] } },
+    { _dateKey: "2026-12-23", calories: 2100, protein: 190 },
+    { _dateKey: "2026-12-24", hkSources: { sleepDuration: ["Oura"], steps: ["Bluetooth Device"] }, _receivedAt: new Date().toISOString() },
+  ];
+  test("statuses by kind, friendly names, generic writers hidden", () => {
+    const { feeds, phone } = feedStatus(days, { hrv: { label: "HRV" }, sleepDuration: { label: "Sleep" } }, today);
+    const by = Object.fromEntries(feeds.map(f => [f.name, f]));
+    expect(by["Apple Watch"].status).toBe("red");
+    expect(by["Apple Watch"].provides).toContain("HRV");
+    expect(by.Fitbod).toMatchObject({ kind: "workouts", status: "amber", daysSince: 5 });
+    expect(by.Oura.status).toBe("green");
+    expect(by.MyFitnessPal).toMatchObject({ kind: "food", status: "green", last: "2026-12-23" });
+    expect(by["Bluetooth Device"]).toBeUndefined();
+    expect(feeds[0].status).toBe("red");
+    expect(phone.status).toBe("green");
+  });
+});

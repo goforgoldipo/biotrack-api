@@ -12,6 +12,7 @@
 // ─────────────────────────────────────────────────────────────────
 const cron = require("node-cron");
 const { currentUser, runAs, OWNER } = require("./tenancy");
+const { feedStatus, feedPrompt } = require("./feeds");
 
 const TZ = () => process.env.USER_TZ || "America/New_York";
 const ymd = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ(), year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
@@ -99,7 +100,7 @@ function dayTable(days, cat, today) {
 const morningIn = (days, today) => { const t = days.find(x => x._dateKey === today) || {}; return ["sleepDur", "sleepDuration", "weight"].some(k => typeof t[k] === "number"); };
 
 // Small, safe markdown → email HTML (bold, headings, bullets, paragraphs)
-function emailHtml(md, date, day = "") {
+function emailHtml(md, date, day = "", fs = null) {
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const inline = (s) => esc(s).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   let html = "", list = false;
@@ -112,12 +113,18 @@ function emailHtml(md, date, day = "") {
     else html += `<p style="margin:0 0 12px">${inline(l)}</p>`;
   }
   if (list) html += "</ul>";
+  // Which apps are sending data (green / amber / red)
+  const dot = { green: "#1F9D6B", amber: "#E8A317", red: "#D64545" };
+  const when = (n) => n === 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`;
+  const feeds = fs?.feeds?.length ? `<div style="background:#ffffff;border:1px solid #e4e7ec;border-radius:14px;padding:14px 18px;margin-top:12px">
+    <div style="font-size:13px;font-weight:700;color:#101828;margin-bottom:6px">Your data feeds</div>
+    ${fs.feeds.map(f => `<div style="font-size:13px;margin:3px 0"><span style="display:inline-block;width:8px;height:8px;border-radius:4px;background:${dot[f.status]};margin-right:8px"></span><b style="color:#101828">${esc(f.name)}</b> <span style="color:#667085">· last ${f.kind === "workouts" ? "workout" : "data"} ${when(f.daysSince)}</span></div>`).join("")}</div>` : "";
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
 <body style="margin:0;padding:0;background:#f4f5f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#344054;font-size:15px;line-height:1.6">
 <div style="max-width:600px;margin:0 auto;padding:28px 16px">
   <div style="font-size:12px;font-weight:700;letter-spacing:1.5px;color:#4f6bff;text-transform:uppercase;margin-bottom:4px">BodyData daily brief</div>
   <div style="font-size:13px;color:#667085;margin-bottom:16px">${esc(date)}</div>
-  <div style="background:#ffffff;border:1px solid #e4e7ec;border-radius:14px;padding:22px 24px">${html}</div>
+  <div style="background:#ffffff;border:1px solid #e4e7ec;border-radius:14px;padding:22px 24px">${html}</div>${feeds}
   <div style="text-align:center;font-size:12px;color:#98a2b3;margin-top:18px"><a href="https://bodydata.ai/dashboard?tab=brief&amp;day=${esc(day)}" style="color:#4f6bff;text-decoration:none">Open this brief and check off your plan</a> · Coaching from your own data, not medical advice.</div>
 </div></body></html>`;
 }
@@ -132,7 +139,7 @@ module.exports = function coach(app, d) {
     const key = await getKey(); if (!key) throw new Error("No Anthropic API key configured.");
     await Usage.checkBudget();
     const days = await loadDays(), cat = catalog(days), m = await dbGetMeta();
-    const t = dayTable(days, cat, today);
+    const t = dayTable(days, cat, today), fs = feedStatus(days, cat, today);
     if (!days.some(x => x._dateKey >= t.b0)) throw new Error("No data in the last 8 days yet.");
     const targets = targetsOf(m);
     // How yesterday's plan went (scored from the data, plus anything checked off by hand)
@@ -144,7 +151,7 @@ module.exports = function coach(app, d) {
     const pretty = new Date(today + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
     const system = `You are BodyData's coach: direct, specific and encouraging, like a good personal trainer who has read all of the person's data. Every claim uses a number from the data. Never invent a number, a workout or a meal that isn't in the data; if something important is missing (for example last night's sleep hasn't synced or no food was logged), say so in one line instead of guessing. You are not a doctor: for anything that looks like a medical problem, suggest they talk to one.${await extraPrompt()}`;
     const user = `Write my daily coaching brief for ${pretty}. Use yesterday's full day, this morning's readings, and how my last 7 days went against the 4 weeks before, then give me the full recommendation for today to move toward my goals.\n\n` +
-      (targets ? `My daily targets: ${targets}\n\n` : `I haven't set daily targets yet: pick 3 to 4 sensible daily targets from my goal, profile and recent averages, and state them in the Goal check.\n\n`) + plan + t.text + `\n\n` +
+      (targets ? `My daily targets: ${targets}\n\n` : `I haven't set daily targets yet: pick 3 to 4 sensible daily targets from my goal, profile and recent averages, and state them in the Goal check.\n\n`) + plan + t.text + `\n\n` + (feedPrompt(fs) ? feedPrompt(fs) + `\n\n` : "") +
       `Brief format (markdown, 180 to 320 words, no title, no preamble, no tables):\n` +
       `**Today's tip:** the one change that would help most today, with a concrete target.\n` +
       (pSc ? `### Yesterday's plan\nOne line: how many of yesterday's 3 actions got done (use the statuses above; "open" or "no data" means it couldn't be checked), with the numbers, and what to adjust.\n` : "") +
@@ -168,7 +175,7 @@ module.exports = function coach(app, d) {
       (actions.length ? `\n\n### Today's plan\n${actions.map((a, i) => `${i + 1}. ${a.text}`).join("\n")}` : "");
     const r = { day: today, push: String(o.push || "").trim().slice(0, 240), subject: String(o.subject || `Your brief for ${pretty}`).trim().slice(0, 120), text: body, actions, at: new Date().toISOString() };
     await dbSetMeta({ daily_briefs: [r, ...list(await dbGetMeta()).filter(x => x.day !== today)].slice(0, 30), last_coaching_brief: r.text, last_coaching_date: r.at });
-    return { ...r, pretty };
+    return { ...r, pretty, feeds: fs };
   }
 
   async function deliver(r) {
@@ -177,7 +184,7 @@ module.exports = function coach(app, d) {
     const n = await appPush({ title: "Your daily brief", body: r.push, link, thread: "brief" }).catch(e => { console.warn("[coach] app push:", e.message); return 0; });
     if (n) sent.push(`app push (${n})`);
     else if (cfg.ntfyTopic) { await push("Your daily brief", r.push, cfg.ntfyTopic, link); sent.push("ntfy"); }
-    if (cfg.email) { await email(r.subject, emailHtml(r.text, r.pretty, r.day), `${r.push}\n\n${r.text}\n\nhttps://bodydata.ai/dashboard?tab=brief&day=${r.day}`, cfg); sent.push("email"); }
+    if (cfg.email) { await email(r.subject, emailHtml(r.text, r.pretty, r.day, r.feeds), `${r.push}\n\n${r.text}\n\nhttps://bodydata.ai/dashboard?tab=brief&day=${r.day}`, cfg); sent.push("email"); }
     return sent;
   }
 
@@ -253,7 +260,7 @@ module.exports = function coach(app, d) {
   app.get("/coaching/briefs", auth, async (req, res) => {
     const m = await dbGetMeta(), days = await loadDays(), today = ymd(), briefs = list(m).slice(0, 14);
     res.json({ briefs: briefs.map(b => b.actions?.length ? { ...b, actions: score(b.actions, days, b.day, today) } : b),
-      targets: targetsOf(m), streak: streakOf(list(m), days, today) });
+      targets: targetsOf(m), streak: streakOf(list(m), days, today), feeds: feedStatus(days, catalog(days), today) });
   });
   app.post("/coaching/targets", auth, async (req, res) => {
     const text = String(req.body?.text ?? "").trim().slice(0, 1500);
@@ -264,9 +271,11 @@ module.exports = function coach(app, d) {
   cron.schedule("0 18 * * *", evening, { timezone: TZ() });
   // For Ask AI: the latest brief and how its plan is going, so "why skip Fitbod today?" has context
   async function promptBlock() {
-    const m = await dbGetMeta(), b = list(m)[0]; if (!b) return "";
-    const sc = b.actions?.length ? score(b.actions, await loadDays(), b.day) : [];
-    return `\n\nThe user's latest daily coaching brief (${b.day}), which you wrote earlier:\n${b.text.slice(0, 3000)}` +
+    const m = await dbGetMeta(), b = list(m)[0], days = await loadDays();
+    const feeds = feedPrompt(feedStatus(days, catalog(days), ymd()));
+    if (!b) return feeds ? `\n\n${feeds}` : "";
+    const sc = b.actions?.length ? score(b.actions, days, b.day) : [];
+    return (feeds ? `\n\n${feeds}` : "") + `\n\nThe user's latest daily coaching brief (${b.day}), which you wrote earlier:\n${b.text.slice(0, 3000)}` +
       (sc.length ? `\nPlan status so far: ${sc.map((a, i) => `${i + 1}. ${a.text}: ${a.status}${a.value != null ? ` (${fmt(a.value)} of ${fmt(a.target)})` : ""}`).join("; ")}.` : "");
   }
   return { write, deliver, daily, evening, promptBlock, dayTable, emailHtml };
